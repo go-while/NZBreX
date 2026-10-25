@@ -12,11 +12,23 @@ func (s *SESSION) IsSegmentStupid(item *segmentChanItem, doLock bool) (crazy boo
 		defer item.mux.RUnlock()
 	}
 	// no mutex here! should be locked from caller before or race cond here!
-	// dead.. or done processing? not sure....
+	// Dead: no provider is left to download it from, and every provider is
+	// known to lack it or is ignored for downloads. The lists overlap (a bad
+	// CRC or a 451 puts a provider in missingOn and ignoreDlOn), so count
+	// providers, not list lengths: the sum of the lengths counted such a
+	// provider twice, and a part that another provider still had was given up.
 	// check me bug? NoDownload-flag !
-	crazy = ((len(item.availableOn) == 0 && len(item.missingOn) == len(s.providerList)) ||
-		((len(item.availableOn)-len(item.ignoreDlOn)) == 0 && len(item.missingOn)+len(item.ignoreDlOn) == len(s.providerList)))
-	return
+	for pid := range item.availableOn {
+		if !item.ignoreDlOn[pid] {
+			return false // a source is left
+		}
+	}
+	for pid := range s.providerList {
+		if !item.missingOn[pid] && !item.ignoreDlOn[pid] {
+			return false // not known there yet
+		}
+	}
+	return true
 }
 
 func (s *SESSION) GoCheckRoutine(wid int, provider *Provider, item *segmentChanItem, sharedCC chan *ConnItem) (code int, err error) {
