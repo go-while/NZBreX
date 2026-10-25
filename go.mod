@@ -13,6 +13,7 @@ require (
 )
 
 require (
+	github.com/go-while/nntp-testkit v0.9.0 // indirect
 	github.com/gorilla/mux v1.8.1 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	golang.org/x/net v0.61.0 // indirect

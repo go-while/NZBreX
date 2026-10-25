@@ -4,6 +4,8 @@ github.com/go-while/go-loggedrwmutex v0.0.0-20250601032232-b0aa20cdcb2c h1:sDQuz
 github.com/go-while/go-loggedrwmutex v0.0.0-20250601032232-b0aa20cdcb2c/go.mod h1:PqQxwEostGAr7ARrGKLQATdk6t2CZBOSDNg8vRCmydw=
 github.com/go-while/go-yenc-simd v0.1.2 h1:OCsKQWDT+6TuuezumL0s0uQJQQ3GadGByg3vWk3mfOg=
 github.com/go-while/go-yenc-simd v0.1.2/go.mod h1:aOlUl+t2OX3Qjj3nK2ollyEn+pkfMAsjI0upfld9tJ4=
+github.com/go-while/nntp-testkit v0.9.0 h1:yD4ofX3sTy04LY17vpbNl+f0DHYqQfaG2zTPGHNx8JA=
+github.com/go-while/nntp-testkit v0.9.0/go.mod h1:ToP/P8mZXHw5kBz8er8EmSG3ZHyVF4pR5iuauD2MyTM=
 github.com/go-while/nzbparser v0.5.6-0.20261018190657-7c20501e8eac h1:a9UhKqxKQvKZpgy90/YilvtNaALs84/KnWuHlJ7VSOs=
 github.com/go-while/nzbparser v0.5.6-0.20261018190657-7c20501e8eac/go.mod h1:ikF7WI3BUGs5IHQJmKzmtTkX29NZW5nvUdo6ZWFZgL4=
 github.com/gorilla/mux v1.8.1 h1:TuBL49tXwgrFYWhqrNgrUNEY92u81SPhu7sTdzQEiWY=
