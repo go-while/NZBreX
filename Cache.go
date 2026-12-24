@@ -317,13 +317,15 @@ func (c *Cache) WriteYenc(item *segmentChanItem, yPart *yenc.Part) {
 	item.flaginYenc = true
 	item.mux.Unlock()
 
+	// Before the send: YencWriter may Decr as soon as it has the item. Counted
+	// after it, a fast writer hit 0, the late Incr left the count at 1 and the
+	// divider waited for it until noProgressTimeout.
+	GCounter.Incr("yencQueueCnt")
+	GCounter.Incr("TOTAL_yencQueueCnt")
 wait:
 	for {
 		select {
 		case c.yenc_writer_chan <- &yenc_item{item: item, yPart: yPart}: // enqueue
-			// Increment counter AFTER successful enqueue
-			GCounter.Incr("yencQueueCnt")
-			GCounter.Incr("TOTAL_yencQueueCnt")
 			break wait
 		default:
 			// chan full
