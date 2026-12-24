@@ -1238,7 +1238,9 @@ forever:
 					continue forsegmentList
 				}
 				nodl += nNoDl
+				item.mux.RLock() // a download routine may be writing the map
 				Tnodl += uint64(len(item.ignoreDlOn))
+				item.mux.RUnlock()
 				if pushedDl {
 					indl++
 					//if cfg.opt.BUG {
