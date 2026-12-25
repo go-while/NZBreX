@@ -68,3 +68,25 @@ func TestLogQuote(t *tst.T) {
 		}
 	}
 }
+
+// The providers of a group share its queues: a differing NoDownload or NoUpload is
+// refused in either order (first false, then true used to pass).
+func TestGroupConflict(t *tst.T) {
+	for _, c := range []struct {
+		first, second *Provider
+		want          string
+	}{
+		{&Provider{}, &Provider{}, ""},
+		{&Provider{NoDownload: true, NoUpload: true}, &Provider{NoDownload: true, NoUpload: true}, ""},
+		{&Provider{NoDownload: true}, &Provider{}, "NoDownload"},
+		{&Provider{}, &Provider{NoDownload: true}, "NoDownload"},
+		{&Provider{NoUpload: true}, &Provider{}, "NoUpload"},
+		{&Provider{}, &Provider{NoUpload: true}, "NoUpload"},
+	} {
+		err := groupConflict(c.first, c.second)
+		if (err == nil) != (c.want == "") || (err != nil && !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("NoDownload %t,%t NoUpload %t,%t: err=%v, want %q",
+				c.first.NoDownload, c.second.NoDownload, c.first.NoUpload, c.second.NoUpload, err, c.want)
+		}
+	}
+}

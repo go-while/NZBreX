@@ -291,7 +291,7 @@ Clients have 60 s to log in and are disconnected after 5 minutes without a comma
 - `NoDownload`: true|false, disables downloads from provider
 - `NoUpload`: true|false, disables upload to provider
 - `Newsreader`: true|false, the account allows group commands (`GROUP`, `LIST`, `OVER`, ...); the NNTP proxy sends those, and articles by number, only to such providers
-- `Group`: string, group providers for deduplication
+- `Group`: string, group providers for deduplication. All enabled providers of a group need the same `NoDownload` and `NoUpload` values.
 - `Name`: string, provider name (for debug/output)
 - `Host`: string, server hostname or IP
 - `Port`: int, server port
