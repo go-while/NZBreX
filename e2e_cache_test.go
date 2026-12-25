@@ -75,7 +75,7 @@ func TestCachedShortText(t *gotesting.T) {
 	yencModesSetup(t) // with -crc32
 	name := "nzb"
 	c := &Cache{cachedir: t.TempDir()}
-	item := testItem("a@b")
+	item := testItem("<a@b>")
 	item.hashedId, item.nzbhashname, item.segment.Bytes = "a", &name, 900
 	path := filepath.Join(c.cachedir, name, "a.art")
 	if err := os.Mkdir(filepath.Dir(path), 0o755); err != nil {
