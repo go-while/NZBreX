@@ -763,7 +763,7 @@ func (s *SESSION) hasUploadTarget(item *segmentChanItem) bool {
 } // end func hasUploadTarget
 
 // retireNoUploadTarget returns the mem slot of an item that will never be uploaded,
-// and drops its article when nothing else needs it (cache written or off, no yenc output).
+// and drops its article when nothing else needs it (cache written or off).
 func (s *SESSION) retireNoUploadTarget(item *segmentChanItem) {
 	retireItem("DV:noUploadTarget", item)
 } // end func retireNoUploadTarget
@@ -771,8 +771,8 @@ func (s *SESSION) retireNoUploadTarget(item *segmentChanItem) {
 func retireItem(who string, item *segmentChanItem) {
 	item.mux.Lock()
 	locked := item.memlocked > 0
-	if locked && !cfg.opt.YencWrite && !item.flaginYenc && (!cacheON || item.flagCache) {
-		item.article = nil // free memory
+	if !cacheON || item.flagCache {
+		item.article = nil // free memory, also if the slot went back earlier (the yenc writer has its own data)
 	}
 	item.mux.Unlock()
 	if locked {

@@ -140,3 +140,22 @@ func TestCacheWriterAfterUpload(t *gotesting.T) {
 		wantFile(t, art, "line 1\nline 2\n")
 	}
 }
+
+// A cached article that no provider will take leaves the memory, with -yencout
+// too, and also if the divider returned its slot before it was written.
+func TestCacheWriterFreesArticle(t *gotesting.T) {
+	for _, slotFirst := range []bool{false, true} {
+		_, item, _ := testCache(t)
+		cfg.opt.YencWrite = true
+		memlim.MemLockWait(item, "test", nil)
+		if slotFirst {
+			retireItem("test", item) // the divider
+		}
+		item.retireWhenCached = true // retireAfterDownload
+		item.flagCache = true        // CacheWriter
+		afterCacheWrite(item)
+		if used, _ := memlim.Usage(); used != 0 || len(item.article) > 0 {
+			t.Errorf("slotFirst=%t: %d slots used, %d lines in memory, want 0", slotFirst, used, len(item.article))
+		}
+	}
+}
