@@ -238,12 +238,7 @@ func (c *Cache) CacheWriter(item *segmentChanItem) (wrote_bytes int) {
 		dlog(always, "ERROR CacheWriter OpenFile err='%v'", err)
 		return 0
 	}
-	defer func() {
-		cerr := file.Close()
-		if cerr != nil {
-			dlog(always, "ERROR CacheWriter file.Close err='%v'", cerr)
-		}
-	}()
+	defer file.Close() // for the error returns
 
 	datawriter := bufio.NewWriterSize(file, DefaultCacheWriteBuffer)
 	for _, line := range item.article {
@@ -257,6 +252,12 @@ func (c *Cache) CacheWriter(item *segmentChanItem) (wrote_bytes int) {
 
 	if err := datawriter.Flush(); err != nil {
 		dlog(always, "ERROR CacheWriter datawriter.Flush err='%v'", err)
+		return 0
+	}
+
+	// before the rename: Windows does not rename an open file
+	if err := file.Close(); err != nil {
+		dlog(always, "ERROR CacheWriter file.Close err='%v'", err)
 		return 0
 	}
 
@@ -368,6 +369,7 @@ func (c *Cache) YencWriter(yitem *yenc_item) (wrote_bytes int) {
 		c.resetYencFlagsOnErr(yitem.item)
 		return 0
 	}
+	defer file.Close() // for the error returns
 
 	datawriter := bufio.NewWriterSize(file, DefaultYencWriteBuffer)
 	if n, err := datawriter.Write(yitem.yPart.Body); err != nil {
@@ -384,14 +386,15 @@ func (c *Cache) YencWriter(yitem *yenc_item) (wrote_bytes int) {
 		return 0
 	}
 
-	if err := os.Rename(fp_tmp, fp); err != nil {
-		dlog(always, "ERROR YencWriter move .tmp failed err='%v'", err)
+	// before the rename: Windows does not rename an open file
+	if err := file.Close(); err != nil {
+		dlog(always, "ERROR YencWriter file.Close err='%v'", err)
 		c.resetYencFlagsOnErr(yitem.item)
 		return 0
 	}
 
-	if err := file.Close(); err != nil {
-		dlog(always, "ERROR YencWriter file.Close err='%v'", err)
+	if err := os.Rename(fp_tmp, fp); err != nil {
+		dlog(always, "ERROR YencWriter move .tmp failed err='%v'", err)
 		c.resetYencFlagsOnErr(yitem.item)
 		return 0
 	}

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"runtime"
 	gotesting "testing" // Workers.go declares a const named testing
 
@@ -44,5 +46,56 @@ func TestWriteYencCountsBeforeSend(t *gotesting.T) {
 	}
 	if v := GCounter.GetValue("yencQueueCnt"); v != 0 {
 		t.Errorf("yencQueueCnt=%d after all parts were written, want 0", v)
+	}
+}
+
+// testCache is a cache without running writers, and an article for it that goes to the file art.
+func testCache(t *gotesting.T) (c *Cache, item *segmentChanItem, art string) {
+	t.Helper()
+	testCfg()
+	oldMem, oldCache, oldOpt := memlim, cacheON, *cfg.opt
+	t.Cleanup(func() { memlim, cacheON, *cfg.opt = oldMem, oldCache, oldOpt })
+	memlim, cacheON = NewMemLimiter(1), true
+	c = NewCache(t.TempDir(), 2, true, 0, false, false)
+	name := "nzb"
+	item = testItem("a@test")
+	item.s, item.file, item.nzbhashname = &SESSION{D: "1"}, &nzbparser.NzbFile{Filename: "x.bin"}, &name
+	item.hashedId, item.article = "a", []string{"line 1", "line 2"}
+	return c, item, filepath.Join(c.cachedir, name, "a.art")
+}
+
+// runCacheWriter writes what is queued in c.
+func runCacheWriter(c *Cache) {
+	c.cache_writer_chan <- nil
+	c.GoCacheWriter(1)
+	<-c.cache_writer_chan
+}
+
+func wantFile(t *gotesting.T, name, want string) {
+	t.Helper()
+	if got, err := os.ReadFile(name); err != nil || string(got) != want {
+		t.Errorf("%s: %.60q (err %v), want %q", filepath.Base(name), got, err, want)
+	}
+	if FileExists(name + ".tmp") {
+		t.Errorf("%s.tmp is left", filepath.Base(name))
+	}
+}
+
+// Articles and yEnc parts get their final name. On Windows the rename failed,
+// because the .tmp file was still open.
+func TestCacheWriterFiles(t *gotesting.T) {
+	c, item, art := testCache(t)
+	_, _, yencdir, part, _ := c.GetYenc(item)
+	if !Mkdir(yencdir) {
+		t.Fatal("no yenc dir")
+	}
+	c.Add2Cache(item)
+	runCacheWriter(c)
+	wantFile(t, art, "line 1\nline 2\n")
+	GCounter.Incr("yencQueueCnt") // as WriteYenc does
+	c.YencWriter(&yenc_item{item: item, yPart: &yenc.Part{Body: []byte("data")}})
+	wantFile(t, part, "data")
+	if !item.flagCache || !item.flagisYenc {
+		t.Errorf("flagCache=%t flagisYenc=%t, want both", item.flagCache, item.flagisYenc)
 	}
 }
