@@ -126,13 +126,23 @@ func (c *Cache) GoCacheChecker(cid int) {
 		exists := FileExists(filename)
 		dlog(c.debug, "GoCacheChecker exists=%t seg.Id='%s' hashedId='%s'", exists, item.segment.ID, item.hashedId)
 		if exists {
+			decoded := cfg.opt.YencWrite && c.hasYenc(item)
 			item.mux.Lock()
 			item.flagCache = true
+			if decoded {
+				item.flagisYenc = true
+			}
 			item.mux.Unlock()
 		}
 		item.checkChan <- exists // notify
 	}
 } // end func c.GoCacheChecker
+
+// hasYenc reports whether an earlier run wrote the yEnc part of the item, or merged its file.
+func (c *Cache) hasYenc(item *segmentChanItem) bool {
+	_, _, _, part, _ := c.GetYenc(item)
+	return FileExists(part) || cfg.opt.YencMerge && FileExists(strings.TrimSuffix(part, filepath.Ext(part)))
+}
 
 func (c *Cache) GoCacheReader(cid int) {
 	//var read_bytes uint64

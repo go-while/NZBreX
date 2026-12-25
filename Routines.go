@@ -170,6 +170,7 @@ func (s *SESSION) GoDownsRoutine(wid int, provider *Provider, item *segmentChanI
 	// check cache before download
 	if cacheON && cache.ReadCache(item) > 0 {
 		dlog(cfg.opt.DebugDR, "GoDownsRoutine: cache hit seg.Id='%s' @ '%s'#'%s'", item.segment.ID, provider.Name, provider.Group)
+		s.retireAfterDownload(item) // read only for -yencout: no upload returns its mem slot
 		return 920, nil
 	}
 	start := time.Now() // start time for this routine

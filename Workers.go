@@ -718,9 +718,14 @@ func (item *segmentChanItem) FlagDLFailed(providerList []*Provider, providerGrou
 // downloaded: not yet downloaded or cached, and for -dlmissing missing on
 // some provider. Without the flags only uploads cause downloads. Caller
 // holds item.mux.
+// With -yencout a cached article is wanted too, if its part is not there: it is
+// read from the cache, once (that sets size), and decoded.
 func wantDownload(item *segmentChanItem) bool {
-	if item.flagisDL || item.flagCache || item.flaginDL {
+	if item.flagisDL || item.flaginDL {
 		return false
+	}
+	if item.flagCache {
+		return cfg.opt.YencWrite && !cfg.opt.CheckOnly && !item.flagisYenc && item.size == 0
 	}
 	switch {
 	case cfg.opt.DlAll:

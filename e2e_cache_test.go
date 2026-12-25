@@ -69,3 +69,42 @@ func TestE2EDamagedCacheFile(t *gotesting.T) {
 		})
 	}
 }
+
+// -yencout -yencmerge also gives the files whose articles were cached without it.
+func TestE2EYencOutFromCache(t *gotesting.T) {
+	files := e2eFiles()
+	merge := func(args ...string) []string { return append(args, "-crc32", "-yencout", "-yencmerge") }
+	for _, c := range []struct {
+		name, notCached string
+		args            []string
+	}{
+		{"all cached", "", merge("-dlall", "-yenctest", "1")},
+		{"one not cached", files[0].ids[1], merge("-dlall", "-yenctest", "2")},
+		{"few mem slots", "", merge("-mem", "2", "-yenctest", "3")},
+		{"twice", "", merge("-dlall", "-yencdelparts")},
+	} {
+		t.Run(c.name, func(t *gotesting.T) {
+			dir := t.TempDir()
+			e2eFillCache(t, dir, files, func(id string) bool { return id == c.notCached })
+			srv := e2eReader(t, files, nil)
+			provs := []e2eProvider{e2eProv("a", srv, false)}
+			out := e2eRun(t, dir, provs, files, c.args...)
+			e2eCheckMerged(t, dir, files, out)
+			if n := srv.Count("ARTICLE"); n > 1 || (n == 1) != (c.notCached != "") {
+				t.Errorf("%d downloads, want only what is not in the cache", n)
+			}
+			if c.name == "twice" { // the files are there: nothing is decoded again
+				e2eRun(t, dir, provs, files, c.args...)
+				if parts, _ := filepath.Glob(filepath.Join(dir, "cache", "*", "yenc", "*.bin.*")); len(parts) > 0 {
+					t.Errorf("parts written again: %v", parts)
+				}
+			}
+		})
+	}
+	t.Run("plain text", func(t *gotesting.T) { // nothing to decode: the run ends
+		dir := t.TempDir()
+		plain := []e2eFile{{name: "plain.txt", parts: [][]string{{"hello world", ".", "..x"}}, ids: []string{"plain@nzbrex.e2e"}}}
+		e2eFillCache(t, dir, plain, nil)
+		e2eRun(t, dir, []e2eProvider{e2eProv("a", e2eReader(t, plain, nil), false)}, plain, "-dlall", "-crc32", "-yencout")
+	})
+}
