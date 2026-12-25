@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"iter"
 	"log"
 	"net"
 	"os"
@@ -214,7 +215,7 @@ func CMD_IHAVE(connitem *ConnItem, item *segmentChanItem) (int, string, uint64, 
 		if len(item.article) == 0 {
 			return 0, msg, txb, fmt.Errorf("error CMD_IHAVE: item.article is empty")
 		}
-		for _, line := range item.article {
+		for line := range uploadLines(item.article) {
 			// dot-stuffing !
 			// When sending articles (IHAVE/POST/TAKETHIS), lines starting with a dot ('.') must be "dot-stuffed":
 			// prepend an extra dot to any such line. This prevents confusion with the protocol's end-of-article marker,
@@ -299,7 +300,7 @@ func CMD_POST(connitem *ConnItem, item *segmentChanItem) (int, string, uint64, e
 	}
 
 	var txb uint64
-	for _, line := range item.article {
+	for line := range uploadLines(item.article) {
 		// dot-stuffing !
 		// When sending articles (IHAVE/POST/TAKETHIS), lines starting with a dot ('.') must be "dot-stuffed":
 		// prepend an extra dot to any such line. This prevents confusion with the protocol's end-of-article marker,
@@ -331,6 +332,40 @@ func CMD_POST(connitem *ConnItem, item *segmentChanItem) (int, string, uint64, e
 
 	return code, msg, txb, fmt.Errorf("error in CMD_POST uncatched return: code=%d msg='%s' err='%v'", code, msg, err)
 } // end func CMD_POST
+
+// uploadLines yields the lines of article to send: with the current Date and our
+// Path in place of the ones it has. Set here, not at download time: an article
+// may come from a cache file written long ago.
+func uploadLines(article []string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		inHeader, skip := true, false
+		for _, line := range article {
+			switch {
+			case !inHeader:
+			case line == "":
+				inHeader = false
+				if !yield("Date: "+time.Now().Format(time.RFC1123Z)) || !yield("Path: not-for-mail") {
+					return
+				}
+			default:
+				if line[0] != ' ' && line[0] != '\t' { // else the line before goes on
+					skip = headerIs(line, "Date:") || headerIs(line, "Path:")
+				}
+				if skip {
+					continue
+				}
+			}
+			if !yield(line) {
+				return
+			}
+		}
+	}
+}
+
+// headerIs reports whether a header line starts with name ("Date:", "X-"). Header names have no case.
+func headerIs(line, name string) bool {
+	return len(line) >= len(name) && strings.EqualFold(line[:len(name)], name)
+}
 
 // readDotLines reads lines from the textproto.Conn until it encounters a single dot (.) line.
 // It processes the lines according to the specified command (what) and returns the response code,
@@ -491,14 +526,6 @@ readlines:
 		if (parseHeader && len(line) == 0) || (command == cmdHEAD && len(line) == 1 && line == ".") {
 			// reading header ends here
 			parseHeader = false
-			if !proxy {
-				// add new headers for ignored ones (re-uploads only: the proxy relays
-				// articles unchanged, plan 5.2)
-				now := time.Now().Format(time.RFC1123Z)
-				datestr := fmt.Sprintf("Date: %s", now)
-				content = append(content, datestr)
-				content = append(content, "Path: not-for-mail")
-			}
 		}
 
 		// found final dot in line, break here
@@ -525,7 +552,7 @@ readlines:
 				// ignore headers from cleanHeader slice. Only for re-uploads: the proxy
 				// relays articles unchanged (stripping broke signatures over those headers).
 				for _, key := range cleanHeader {
-					if strings.HasPrefix(line, key) {
+					if headerIs(line, key) {
 						ignoreNextContinuedLine = true
 						dlog(cfg.opt.DebugARTICLE, "cleanHeader: seg.ID='%s' ignore key='%s'", item.segment.ID, key)
 						// will not append this and ignore any following continued spaced line(s)

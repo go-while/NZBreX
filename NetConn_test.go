@@ -326,3 +326,65 @@ func TestYencModesTextLikeUuencode(t *gotesting.T) {
 		yencModesAccept(t, text, bytes.Replace(good, []byte("=ybegin "), []byte(text+"\r\n=ybegin "), 1))
 	}
 }
+
+// checkSent wants article sent as want, by CMD_POST and by CMD_IHAVE. A Date
+// header that is not older than a minute reads "Date: NOW" in want.
+func checkSent(t *gotesting.T, name string, article []string, want string) {
+	t.Helper()
+	for _, c := range []struct {
+		send    func(*ConnItem, *segmentChanItem) (int, string, uint64, error)
+		replies string
+	}{{CMD_POST, "340 send it\r\n240 ok\r\n"}, {CMD_IHAVE, "335 send it\r\n235 ok\r\n"}} {
+		conn := memConn{bytes.NewReader([]byte(c.replies))}
+		var out bytes.Buffer
+		item := testItem("<a@b>")
+		item.article = article
+		code, _, _, err := c.send(&ConnItem{c: &ConnPool{provider: &Provider{Name: "fake"}}, conn: conn, srvtp: textproto.NewConn(conn), writer: bufio.NewWriter(&out)}, item)
+		if err != nil {
+			t.Fatalf("%s: code=%d err=%v", name, code, err)
+		}
+		lines := strings.Split(out.String(), "\r\n")
+		for i, l := range lines {
+			if d, err := time.Parse("Date: "+time.RFC1123Z, l); err == nil && time.Since(d) < time.Minute {
+				lines[i] = "Date: NOW"
+			}
+		}
+		if got := strings.Join(lines, "\n"); got != want {
+			t.Errorf("%s (reply %d): sent\n%s\nwant\n%s", name, code, got, want)
+		}
+	}
+}
+
+// Header names have no case: "NNTP-Posting-Host:" is on the list as "Nntp-".
+func TestCleanHeadersIgnoresCase(t *gotesting.T) {
+	yencModesSetup(t)
+	cfg.opt.CleanHeaders = true
+	_, item := readAs(yencMode{}, 0, "NNTP-Posting-Host: h\r\n\tfolded\r\ndate: old\r\nPATH: p\r\nx: kept\r\nMessage-ID: <a@b>\r\nSubject: s\r\n folded\r\n\r\ndate: body\r\n.\r\n")
+	checkSent(t, "other spellings", item.article, "x: kept\nMessage-ID: <a@b>\nSubject: s\n folded\nDate: NOW\nPath: not-for-mail\n\ndate: body\n.\n")
+}
+
+// Without -cleanhdr, or with a list that has no "Path:", an upload had two of them.
+func TestUploadHasOneDateAndPath(t *gotesting.T) {
+	yencModesSetup(t)
+	old := cleanHeader
+	defer func() { cleanHeader = old }()
+	art := "Date: old\r\nPath: a!b\r\n !c\r\nX-Foo: 1\r\nMessage-ID: <a@b>\r\n\r\nhello\r\n.\r\n"
+	want := "Message-ID: <a@b>\nDate: NOW\nPath: not-for-mail\n\nhello\n.\n"
+
+	cfg.opt.CleanHeaders = false
+	_, item := readAs(yencMode{}, 0, art)
+	checkSent(t, "-cleanhdr=false", item.article, "X-Foo: 1\n"+want)
+
+	cfg.opt.CleanHeaders, cleanHeader = true, []string{"X-", "Date:"}
+	_, item = readAs(yencMode{}, 0, art)
+	checkSent(t, "no Path: in the list", item.article, want)
+}
+
+// An article from the cache was sent with the Date of its download. Files of
+// older versions may hold two Date or Path headers.
+func TestUploadSetsDateOfCachedArticle(t *gotesting.T) {
+	yencModesSetup(t)
+	oldDate := "Mon, 01 Jan 2024 00:00:00 +0000"
+	checkSent(t, "from the cache", []string{"date: " + oldDate, "Subject: s", " t", "PATH: a!b", " !c", "Message-ID: <a@b>", "Date: " + oldDate, "Path: not-for-mail", "", "Date: " + oldDate, "", ".x"},
+		"Subject: s\n t\nMessage-ID: <a@b>\nDate: NOW\nPath: not-for-mail\n\nDate: "+oldDate+"\n\n..x\n.\n")
+}
