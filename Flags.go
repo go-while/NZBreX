@@ -338,6 +338,8 @@ func ParseFlags() {
 		os.Exit(1)
 	}
 
+	cfg.opt.PrintStats = clampPrintStats(cfg.opt.PrintStats)
+
 	if cfg.opt.MaxArtSize < 1 {
 		cfg.opt.MaxArtSize = 1 // set minimum article size to 1 byte who ever wants this!
 	}
@@ -534,6 +536,12 @@ func parseProxyMaxConns(field string) (int, error) {
 		return 0, fmt.Errorf("invalid maxconns %q: want a number, 0 means no limit", field)
 	}
 	return n, nil
+}
+
+// clampPrintStats limits -printstats to one year: its help text suggests a very high
+// number, and Speedmeter's ticker panics when the seconds overflow a time.Duration.
+func clampPrintStats(seconds int64) int64 {
+	return min(seconds, 365*24*60*60)
 }
 
 // setupCoreLimiters fills core_chan and async_core_chan once at startup.

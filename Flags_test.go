@@ -2,8 +2,10 @@ package main
 
 import (
 	"flag"
+	"math"
 	"os"
 	gotesting "testing" // Workers.go declares a const named testing
+	"time"
 )
 
 // A boolean flag takes no separate value: the flag package stops there and drops the rest.
@@ -87,5 +89,19 @@ func TestRapidyencFilesTestReportsFailures(t *gotesting.T) {
 	}
 	if errs := rapidyencDecoderFilesTest(); len(errs) != 2 {
 		t.Errorf("both _badcrc files decode without an error: want 2 errors, got %v", errs)
+	}
+}
+
+// time.NewTicker panics when the interval overflows to a value <= 0.
+func TestClampPrintStats(t *gotesting.T) {
+	for _, n := range []int64{-1, 0, 5, 86400} {
+		if got := clampPrintStats(n); got != n {
+			t.Errorf("%d became %d", n, got)
+		}
+	}
+	for _, n := range []int64{9999999999, math.MaxInt64} {
+		if got := time.Second * time.Duration(clampPrintStats(n)); got < 24*time.Hour {
+			t.Errorf("%d: interval %v", n, got)
+		}
 	}
 }
