@@ -359,6 +359,7 @@ func (ps *ProxySession) handleGroupCommand(args []string) {
 	}
 	groupName := args[0]
 	var group *GroupInfo
+	failed := false // a provider could not tell if it has the group
 	for _, provider := range ProxyParent.providerList {
 		if provider.NoDownload || !provider.Newsreader {
 			continue
@@ -366,16 +367,19 @@ func (ps *ProxySession) handleGroupCommand(args []string) {
 		connitem, err := provider.ConnPool.GetConn()
 		if err != nil {
 			dlog(always, "ERROR GetConn for provider %s: %v", provider.Name, err)
+			failed = true
 			continue
 		}
 		code, msg, _ := upstreamCmd(connitem, "GROUP %s", groupName)
 		if code == 0 {
 			provider.ConnPool.CloseConn(connitem, nil) // it used to be parked even when dead
+			failed = true
 			continue
 		}
 		provider.ConnPool.ParkConn(0, connitem, "proxy")
 		parts := strings.Fields(msg) // 211 count low high group_name
 		if code != 211 || len(parts) < 4 {
+			failed = failed || code != 411
 			continue
 		}
 		count, _ := strconv.Atoi(parts[0])
@@ -387,7 +391,11 @@ func (ps *ProxySession) handleGroupCommand(args []string) {
 	}
 	if group == nil {
 		ps.unselectProvider()
-		ps.reply("411 No such newsgroup")
+		if failed {
+			ps.reply("503 No provider available")
+		} else {
+			ps.reply("411 No such newsgroup")
+		}
 		return
 	}
 	ps.Group = group.Name

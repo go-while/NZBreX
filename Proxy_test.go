@@ -318,3 +318,47 @@ func TestProxyNumbersStayAtTheSelectedProvider(t *gotesting.T) {
 		}
 	}
 }
+
+// 430 and 411 are final for a client: they are sent only when no provider that
+// could have the article or group was unreachable or answered with an error.
+func TestProxyUnaskedProviderIsNot430(t *gotesting.T) {
+	article := "220 0 <a@b>\nMessage-ID: <a@b>\n\ntext\n."
+	all := func(reply string) map[string]string {
+		return map[string]string{"ARTICLE <a@b>": reply, "HEAD <a@b>": reply, "STAT <a@b>": reply, "GROUP alt.t": reply}
+	}
+	up := func(name, reply string) *Provider { return proxyUpstream(t, name, all(reply)) }
+	down := up("down", "")
+	down.ConnPool.openConns = 9 // over MaxConns: GetConn fails at once
+	noDownload := up("nodl", "")
+	noDownload.NoDownload = true
+	sameGroup := up("other", "430 no")
+	sameGroup.Group = "drops"
+	for _, c := range []struct {
+		name  string
+		provs []*Provider
+		line  string
+		want  string
+	}{
+		{"dropped", []*Provider{up("drops", ""), up("b", "430 no")}, "ARTICLE <a@b>", "503"},
+		{"dropped", []*Provider{up("drops", ""), up("b", "430 no")}, "STAT <a@b>", "503"},
+		{"dropped, last", []*Provider{up("b", "430 no"), up("drops", "")}, "HEAD <a@b>", "503"},
+		{"no conn", []*Provider{down, noDownload}, "ARTICLE <a@b>", "503"},
+		{"error reply", []*Provider{up("a", "502 no permission"), up("b", "430 no")}, "ARTICLE <a@b>", "503"},
+		{"error reply", []*Provider{up("a", "400 closing"), noDownload}, "STAT <a@b>", "503"},
+		{"nobody to ask", []*Provider{noDownload}, "STAT <a@b>", "503"},
+		{"dropped, same group answers", []*Provider{up("drops", ""), sameGroup}, "ARTICLE <a@b>", "430"},
+		{"dropped, other has it", []*Provider{up("drops", ""), up("b", article)}, "ARTICLE <a@b>", "220"},
+		{"all answer", []*Provider{up("a", "430 no"), noDownload, up("b", "430 no")}, "ARTICLE <a@b>", "430"},
+		{"no conn", []*Provider{down, up("b", "411 no")}, "GROUP alt.t", "503"},
+		{"dropped", []*Provider{up("drops", ""), up("b", "411 no")}, "GROUP alt.t", "503"},
+		{"error reply", []*Provider{up("a", "480 login"), up("b", "411 no")}, "GROUP alt.t", "503"},
+		{"all answer", []*Provider{up("a", "411 no"), up("b", "411 no")}, "GROUP alt.t", "411"},
+	} {
+		cmd := proxySession(t, c.provs...)
+		for range 2 { // again with b's miss cached
+			if got := cmd(c.line); !strings.HasPrefix(got, c.want) {
+				t.Errorf("%s: %s: got %q, want %s", c.name, c.line, got, c.want)
+			}
+		}
+	}
+}

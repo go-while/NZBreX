@@ -438,6 +438,7 @@ func (ps *ProxySession) handleArticleCommand(command string, args []string) {
 	if byNumber {
 		notFound = "423 No article with that number" // RFC 3977 §6.2.1.3
 	}
+	// true: this group doesn't have the article; false: it was tried and could not tell
 	checkedProviderGroups := make(map[string]bool)
 loopProvider:
 	for _, provider := range ProxyParent.providerList {
@@ -445,13 +446,13 @@ loopProvider:
 			continue loopProvider // another provider has another article under this number
 		}
 		if provider.NoDownload {
-			response = notFound
 			continue loopProvider
 		}
 		if checkedProviderGroups[provider.Group] || IsArticleNotFoundAtProviderGroup(cacheKey, provider.Group) {
 			response = notFound
 			continue loopProvider
 		}
+		checkedProviderGroups[provider.Group] = false
 		connitem, err := provider.ConnPool.GetConn()
 		if err != nil {
 			dlog(always, "ERROR GetConn for provider %s: %v", provider.Name, err)
@@ -466,6 +467,7 @@ loopProvider:
 			}
 			if code != 211 {
 				provider.ConnPool.ParkConn(0, connitem, "proxy")
+				checkedProviderGroups[provider.Group] = code == 411 // no such group
 				response = fmt.Sprintf("%d %s", code, msg)
 				continue loopProvider
 			}
@@ -526,7 +528,6 @@ loopProvider:
 			default:
 				provider.ConnPool.ParkConn(0, connitem, "proxy")
 				dlog(cfg.opt.Debug, "proxy: %s for provider %s: code=%d msg='%s'", command, provider.Name, code, msg)
-				response = fmt.Sprintf("%d %s", code, msg) // e.g. 423, 412: forward it
 				continue loopProvider
 			}
 
@@ -552,9 +553,13 @@ loopProvider:
 				continue loopProvider
 			default:
 				dlog(always, "ERROR STAT for provider %s: code=%d msg='%s'", provider.Name, code, msg)
-				response = fmt.Sprintf("%d %s", code, msg)
 				continue loopProvider
 			}
+		}
+	}
+	for _, checked := range checkedProviderGroups {
+		if !checked {
+			response = "" // the article may be there: not 430, which is final for the client
 		}
 	}
 	if response == "" {
