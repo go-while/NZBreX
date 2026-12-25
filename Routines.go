@@ -426,9 +426,11 @@ func (s *SESSION) GoReupsRoutine(wid int, provider *Provider, item *segmentChanI
 			dlog(always, "GoReupsRoutine: CMD_POST refused seg.Id='%s' @ '%s'#'%s' code=%d msg='%s'", item.segment.ID, provider.Name, provider.Group, code, msg)
 			unwanted = true
 		default:
+			// The reply (400 idle timeout, 480, 502, ...) does not judge the article:
+			// keep it, the error path below closes the conn and schedules a retry.
 			dlog(always, "ERROR in GoReupsRoutine: CMD_POST seg.Id='%s' @ '%s'#'%s' err='%v'", item.segment.ID, provider.Name, provider.Group, err)
 			err = fmt.Errorf("error in GoReupsRoutine: CMD_POST seg.Id='%s' @ '%s'#'%s' code=%d msg='%s' err='%v'", item.segment.ID, provider.Name, provider.Group, code, msg, err)
-			unwanted = true
+			freemem = false
 		}
 
 	case 2:
@@ -452,9 +454,10 @@ func (s *SESSION) GoReupsRoutine(wid int, provider *Provider, item *segmentChanI
 			err = nil
 			// pass
 		default:
+			// does not judge the article, see POST
 			dlog(always, "ERROR in GoReupsRoutine: CMD_IHAVE seg.Id='%s' @ '%s'#'%s' code=%d msg='%s' err='%v'", item.segment.ID, provider.Name, provider.Group, code, msg, err)
 			err = fmt.Errorf("error in GoReupsRoutine: CMD_IHAVE seg.Id='%s' @ '%s'#'%s' code=%d msg='%s' err='%v'", item.segment.ID, provider.Name, provider.Group, code, msg, err)
-			unwanted = true
+			freemem = false
 		}
 	} // end switch cmd
 

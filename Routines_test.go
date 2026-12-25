@@ -109,3 +109,32 @@ func TestReupIHAVE436(t *gotesting.T) {
 		t.Error("the other group is marked too")
 	}
 }
+
+// Replies that do not judge the article: it is kept and retried on a new connection,
+// not marked as unwanted.
+func TestReupReplyNotAboutArticle(t *gotesting.T) {
+	for _, c := range []struct {
+		ihave        bool
+		first, final string
+	}{
+		{false, "400 Idle timeout", ""},
+		{false, "480 Authentication required", ""},
+		{false, "502 Access denied", ""},
+		{false, "340 Send it", "400 Shutting down"},
+		{true, "400 Idle timeout", ""},
+		{true, "480 Authentication required", ""},
+		{true, "503 Try later", ""},
+		{true, "335 Send it", "400 Shutting down"},
+	} {
+		s, item := testReupItem("b")
+		s.providerList[0].PreferIHAVE = c.ihave
+		kept, err := testReup(s, 0, item, c.first, c.final)
+		if kept || err == nil {
+			t.Errorf("ihave=%t %q %q: conn kept=%t err=%v, want it closed and an error", c.ihave, c.first, c.final, kept, err)
+		}
+		if item.unwantedOn[0] || !item.retryOn[0] || len(item.article) == 0 {
+			t.Errorf("ihave=%t %q %q: unwanted=%t retry=%t article lines=%d, want a retry with the article",
+				c.ihave, c.first, c.final, item.unwantedOn[0], item.retryOn[0], len(item.article))
+		}
+	}
+}

@@ -123,3 +123,23 @@ func TestE2ERefusedUploadKeepsConn(t *gotesting.T) {
 		})
 	}
 }
+
+// A 400 on an idle connection says nothing about the article: it is uploaded
+// over a new connection. It used to count as refused for good.
+func TestE2EUploadAfterIdleTimeout(t *gotesting.T) {
+	for cmd, ok := range map[string]string{"POST": "240 Posted", "IHAVE": "235 Stored"} {
+		t.Run(cmd, func(t *gotesting.T) {
+			t.Parallel()
+			srv, stored := e2eUpTarget(t, cmd, func(n int64) (string, string) {
+				if n == 1 {
+					return "400 Idle timeout, closing connection", ""
+				}
+				return "", ok
+			})
+			out := e2eUpload(t, 1, []e2eProvider{e2eProv("b", srv, true)})
+			if got := srv.Count(cmd); got != 2 || stored.Load() != 1 {
+				t.Errorf("%d %s, %d stored, want 2 and 1\n%s", got, cmd, stored.Load(), e2eTail([]byte(out)))
+			}
+		})
+	}
+}
