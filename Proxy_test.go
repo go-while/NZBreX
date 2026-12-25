@@ -2,11 +2,16 @@ package main
 
 import (
 	"bufio"
+	"crypto/tls"
+	"errors"
 	"net"
 	"net/textproto"
+	"os"
 	"strings"
 	gotesting "testing" // Workers.go declares a const named testing
 	"time"
+
+	"github.com/go-while/nntp-testkit/fakeserver"
 )
 
 // Plan 5.1: textproto's ReadLine has no limit; the old "> 128" check came after
@@ -138,3 +143,36 @@ func TestProxyLoginTimeout(t *gotesting.T) {
 }
 
 func newTextprotoReader(br *bufio.Reader) *textproto.Reader { return textproto.NewReader(br) }
+
+// A refused TLS client that sent nothing blocked the accept loop: the 400 line
+// waits for the handshake, and that had no read deadline.
+func TestProxyRefusedSilentTLSClientKeepsAccepting(t *gotesting.T) {
+	testCfg()
+	proxyPreAuthConns.Add(proxyMaxPreAuth) // all slots taken
+	defer proxyPreAuthConns.Add(-proxyMaxPreAuth)
+	tlsCfg, _ := fakeserver.TLSConfig(t)
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", tlsCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go serveNNTP(ln)
+
+	silent, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	d := &net.Dialer{Timeout: 5 * time.Second} // covers the handshake
+	c, err := tls.DialWithDialer(d, "tcp", ln.Addr().String(), &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatalf("client after a silent one: %v", err)
+	}
+	defer c.Close()
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	expect(t, bufio.NewReader(c), "400")
+	silent.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := silent.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the silent client was not closed: err=%v", err)
+	}
+}

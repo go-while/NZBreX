@@ -135,9 +135,12 @@ func serveNNTP(ln net.Listener) {
 		backoff = 0
 		if n := proxyPreAuthConns.Add(1); n > proxyMaxPreAuth {
 			proxyPreAuthConns.Add(-1)
-			conn.SetWriteDeadline(time.Now().Add(time.Second))
-			io.WriteString(conn, "400 Too many connections, try again later\r\n")
-			conn.Close()
+			// not in this loop: on TLS the write does the handshake and waits for the client
+			go func() {
+				conn.SetDeadline(time.Now().Add(time.Second))
+				io.WriteString(conn, "400 Too many connections, try again later\r\n")
+				conn.Close()
+			}()
 			continue
 		}
 		go handleConnection(conn) // decrements proxyPreAuthConns at login or close
