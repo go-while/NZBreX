@@ -141,13 +141,13 @@ func TestYencModesAgree(t *gotesting.T) {
 	cut := bytes.Clone(good)
 	cut = append(cut[:bytes.Index(cut, []byte("=yend "))], ".\r\n"...)
 	plain := []byte("Subject: plain\r\nMessage-ID: <a@b>\r\n\r\nhello world\r\n..a line starting with a dot\r\n.\r\n")
-	noYpart := []byte("Subject: x\r\n\r\n=ybegin part=1 total=2 line=128 size=100 name=x\r\nabc\r\n.\r\n")
+	noYpart := []byte("Subject: x\r\nMessage-ID: <a@b>\r\n\r\n=ybegin part=1 total=2 line=128 size=100 name=x\r\nabc\r\n.\r\n")
 	single := func(file string) []byte { // =yend has crc32= only
 		body, err := os.ReadFile("yenc/" + file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return []byte("Subject: x\r\n\r\n" + string(body) + ".\r\n")
+		return []byte("Subject: x\r\nMessage-ID: <a@b>\r\n\r\n" + string(body) + ".\r\n")
 	}
 	cases := []struct {
 		name string
