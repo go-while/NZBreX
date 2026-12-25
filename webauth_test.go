@@ -328,3 +328,42 @@ func webLoginFrom(h http.Handler, ip, user, pass string) int {
 	h.ServeHTTP(w, req)
 	return w.Code
 }
+
+// Guesses sent at the same moment all passed the block check before the first
+// failure was counted, and every one of them was compared.
+func TestWebLoginLimitHoldsForParallelGuesses(t *gotesting.T) {
+	file := filepath.Join(t.TempDir(), "webpasswd")
+	writeWebUser(t, file, "webadmin0001", "secretpass01", 0)
+	a, err := newWebAuth(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldMax := webLoginMaxFails
+	webLoginMaxFails = 2
+	t.Cleanup(func() { webLoginMaxFails = oldMax })
+	h := webTestServer(t, a)
+
+	const guesses = 20
+	for i := 0; i < webAuthMaxChecks; i++ { // hold all guesses in the line
+		a.checks <- struct{}{}
+	}
+	codes := make(chan int, guesses)
+	for i := 0; i < guesses; i++ {
+		go func() { codes <- webLoginFrom(h, "192.0.2.10", "webadmin0001", fmt.Sprintf("wrongpass%03d", i)) }()
+	}
+	time.Sleep(500 * time.Millisecond)
+	for i := 0; i < webAuthMaxChecks; i++ {
+		<-a.checks
+	}
+	count := map[int]int{}
+	for i := 0; i < guesses; i++ {
+		count[<-codes]++
+	}
+	// the checks already running when the limit is reached may still finish
+	if max := webLoginMaxFails + webAuthMaxChecks; count[401] > max || count[401]+count[429] != guesses {
+		t.Errorf("%d parallel guesses: %v, want at most %d times 401 and else 429", guesses, count, max)
+	}
+	if c := webLoginFrom(h, "192.0.2.20", "webadmin0001", "secretpass01"); c != 200 {
+		t.Errorf("good login from another address after the burst: %d, want 200", c)
+	}
+}

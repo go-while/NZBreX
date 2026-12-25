@@ -130,12 +130,10 @@ func (a *webAuth) check(user, pass string) bool {
 	now := time.Now()
 
 	a.reloadIfChanged()
-	a.checks <- struct{}{} // bound the CPU a flood of guesses can take
 	a.mu.Lock()
 	users := a.users // replaced, never changed in place: safe to read unlocked
 	a.mu.Unlock()
 	_, ok := verifyUser(users, user, pass)
-	<-a.checks
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !ok {
@@ -168,6 +166,37 @@ func (a *webAuth) known(user, pass string) bool {
 	defer a.mu.Unlock()
 	exp, ok := a.cache[key]
 	return ok && time.Since(exp) < webAuthKnownTTL
+}
+
+// login checks one login from ip and counts a failure. wait is how long ip is
+// still blocked; a known login is checked nevertheless. The slot bounds the CPU a
+// flood of guesses can take. The block is looked up again once the slot is free
+// and the failure is counted before the next one gets it: guesses sent at the
+// same moment all pass the first look.
+func (a *webAuth) login(ip, user, pass string) (ok bool, wait time.Duration) {
+	blocked := func() time.Duration {
+		if a.known(user, pass) {
+			return 0
+		}
+		return a.blockedFor(ip, time.Now())
+	}
+	if wait = blocked(); wait > 0 {
+		return false, wait
+	}
+	a.checks <- struct{}{}
+	defer func() { <-a.checks }()
+	if wait = blocked(); wait > 0 {
+		return false, wait
+	}
+	if a.check(user, pass) {
+		a.loginOK(ip)
+		return true, 0
+	}
+	log.Printf("Web: failed login for user '%s' from %s", user, ip)
+	if a.loginFailed(ip, time.Now()) {
+		log.Printf("Web: %s blocked for %v after %d failed logins", ip, webLoginBlock, webLoginMaxFails)
+	}
+	return false, 0
 }
 
 // blockedFor returns how long ip is still blocked after too many failed logins (0: not).
@@ -244,24 +273,23 @@ func (a *webAuth) middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		ip, now := peerIP(r), time.Now()
-		if wait := a.blockedFor(ip, now); wait > 0 && !(ok && a.known(user, pass)) {
+		ip := peerIP(r)
+		var wait time.Duration
+		if ok {
+			ok, wait = a.login(ip, user, pass)
+		} else {
+			wait = a.blockedFor(ip, time.Now())
+		}
+		if wait > 0 {
 			w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))
 			writeJSON(w, http.StatusTooManyRequests, H{"error": "too many failed logins, try again later"})
 			return
 		}
-		if !ok || !a.check(user, pass) {
-			if ok {
-				log.Printf("Web: failed login for user '%s' from %s", user, ip)
-				if a.loginFailed(ip, now) {
-					log.Printf("Web: %s blocked for %v after %d failed logins", ip, webLoginBlock, webLoginMaxFails)
-				}
-			}
+		if !ok {
 			w.Header().Set("WWW-Authenticate", `Basic realm="NZBreX", charset="UTF-8"`)
 			writeJSON(w, http.StatusUnauthorized, H{"error": "login required"})
 			return
 		}
-		a.loginOK(ip)
 		next.ServeHTTP(w, r)
 	})
 }
