@@ -373,6 +373,7 @@ func readDotLines(connitem *ConnItem, item *segmentChanItem, command string) (co
 	var rydecoder *rapidyenc.Decoder      // pointer to RapidYenc decoder, if enabled in case 4
 	var decodedData []byte
 	var ybuf *[]byte // case 4: the body as received (CRLF lines, dot-stuffed), decoded in one pass at the end
+	var ybegin int   // case 4: where the "=ybegin " line starts in ybuf
 
 	switch cfg.opt.YencTest {
 	case 4:
@@ -561,6 +562,9 @@ readlines:
 			if cfg.opt.YencCRC && !brokenYenc && (command == cmdARTICLE || command == cmdBODY) {
 				if !sawYbegin && strings.HasPrefix(line, "=ybegin ") {
 					sawYbegin = true
+					if ybuf != nil {
+						ybegin = len(*ybuf)
+					}
 				}
 				switch cfg.opt.YencTest {
 				case 1:
@@ -700,7 +704,8 @@ readlines:
 		// case 4: decode the whole body now
 		*ybuf = append(*ybuf, '.', '\r', '\n')
 		start := time.Now()
-		rydecoder = rapidyenc.AcquireDecoderWithReader(bytes.NewReader(*ybuf))
+		// from =ybegin on: the decoder takes some text lines before it for uuencode
+		rydecoder = rapidyenc.AcquireDecoderWithReader(bytes.NewReader((*ybuf)[ybegin:]))
 		rydecoder.SetSegmentId(&item.segment.ID)
 		defer rapidyenc.ReleaseDecoder(rydecoder)
 		decodedData, err = readAllDecoded(rydecoder, len(*ybuf))

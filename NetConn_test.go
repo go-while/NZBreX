@@ -316,3 +316,13 @@ func TestYencModesTextAroundBlock(t *gotesting.T) {
 		yencModesAccept(t, "text after", append(bytes.Clone(good[:len(good)-3]), text+"\r\n.\r\n"...))
 	}
 }
+
+// Mode 4 took a text line before =ybegin that looks like uuencode for the
+// start of the data and skipped the yEnc block: a false bad article.
+func TestYencModesTextLikeUuencode(t *gotesting.T) {
+	yencModesSetup(t)
+	good := yencModesArticle(10_000, false)
+	for _, text := range []string{"M" + strings.Repeat("a", 59), "M" + strings.Repeat("a", 60), "begin 644 something"} {
+		yencModesAccept(t, text, bytes.Replace(good, []byte("=ybegin "), []byte(text+"\r\n=ybegin "), 1))
+	}
+}
