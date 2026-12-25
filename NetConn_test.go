@@ -210,6 +210,8 @@ func TestReadDotLinesDamagedArticle(t *gotesting.T) {
 		{"nothing", ".\r\n", 0, false},
 		{"only removed headers", "Path: x\r\nDate: y\r\n.\r\n", 0, false},
 		{"only headers", "Message-ID: <a@b>\r\nSubject: x\r\n.\r\n", 0, false},
+		{"empty body", "Message-ID: <a@b>\r\nSubject: x\r\n\r\n.\r\n", 0, false},
+		{"cut off before =ybegin", "Message-ID: <a@b>\r\n\r\nposted with example\r\n.\r\n", 750_000, true},
 	} {
 		for _, m := range yencModes() {
 			want := 99932
@@ -219,6 +221,12 @@ func TestReadDotLinesDamagedArticle(t *gotesting.T) {
 			if code, item := readAs(m, c.size, c.art); code != want || (code == 99932) != (item.size == 0) {
 				t.Errorf("mode %s, %s: code=%d size=%d, want code %d", m.name, c.name, code, item.size, want)
 			}
+		}
+	}
+	plain := "Message-ID: <a@b>\r\n\r\nhello world\r\n.\r\n"
+	for _, m := range yencModes() {
+		if code, item := readAs(m, len(plain), plain); code != 1 || len(item.article) == 0 {
+			t.Errorf("mode %s, short plain text: code=%d, want accepted", m.name, code)
 		}
 	}
 }

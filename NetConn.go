@@ -657,16 +657,26 @@ readlines:
 
 	} // end for readlines
 
-	if command == cmdARTICLE && !proxy && i == 0 {
-		// Not even the empty line after the headers: a damaged copy, so another provider is
-		// asked. The proxy relays what the provider sent.
-		if item.mux != nil {
-			item.mux.Lock()
-			item.badcrc++
-			item.mux.Unlock()
+	if command == cmdARTICLE && !proxy {
+		// A copy that can't be the article counts as damaged, so another provider is asked.
+		// The proxy relays what the provider sent.
+		damaged := ""
+		switch {
+		case i <= 1: // i counts the empty line after the headers too
+			damaged = "no body"
+		case cfg.opt.YencCRC && !sawYbegin && rxb < item.segment.Bytes/2:
+			// no CRC to check; plain text of about the size in the NZB is accepted below
+			damaged = fmt.Sprintf("no =ybegin line and only %d of %d bytes", rxb, item.segment.Bytes)
 		}
-		dlog(always, "ERROR readDotLines damaged article seg.Id='%s' @ '%s': no body", item.segment.ID, connitem.c.provider.Name)
-		return 99932, rxb, nil, nil // 99932 is a custom code for bad crc32
+		if damaged != "" {
+			if item.mux != nil {
+				item.mux.Lock()
+				item.badcrc++
+				item.mux.Unlock()
+			}
+			dlog(always, "ERROR readDotLines damaged article seg.Id='%s' @ '%s': %s", item.segment.ID, connitem.c.provider.Name, damaged)
+			return 99932, rxb, nil, nil // 99932 is a custom code for bad crc32
+		}
 	}
 
 	finished = true // from here on decodeBodyChan is closed below

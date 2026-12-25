@@ -19,6 +19,7 @@ func TestE2EWrongAnswerIsNotPosted(t *gotesting.T) {
 		reply []string
 	}{
 		{"empty reply", []string{"220 0 <" + missing + ">", "."}},
+		{"no body", append(append([]string{"220 0 <" + missing + ">", "Message-ID: <" + missing + ">"}, files[0].article(1, nil).Headers...), "", ".")},
 	} {
 		t.Run(c.name, func(t *gotesting.T) {
 			srvA := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, nil), StoreOpts: fakeserver.StoreOptions{ReaderOnly: true},
