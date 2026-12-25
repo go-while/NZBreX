@@ -82,3 +82,21 @@ func TestYencMergeOldTmp(t *gotesting.T) {
 		t.Errorf("par2 with a missing part: got %q, want only the parts", got)
 	}
 }
+
+// Parts without an item are missing too: the NZB leaves the number out, or its message-id is invalid.
+func TestYencMergeUnlistedPart(t *gotesting.T) {
+	parts := map[string]string{"x.bin.1": "aa", "x.bin.3": "cc"}
+	if got := yencMergeDir(t, "x.bin", []int{1, 3}, parts, nil); !maps.Equal(got, parts) {
+		t.Errorf("part 2 not listed: got %q, want only the parts", got)
+	}
+	delete(parts, "x.bin.3")
+	skipped := func(f *nzbparser.NzbFile) { f.Segments = append(f.Segments, nzbparser.NzbSegment{Number: 2}) }
+	if got := yencMergeDir(t, "x.bin", []int{1}, parts, skipped); !maps.Equal(got, parts) {
+		t.Errorf("last part skipped: got %q, want only the parts", got)
+	}
+	// numbered from 0, and a subject that counts something else: nothing is missing
+	total := func(f *nzbparser.NzbFile) { f.TotalSegments = 20 }
+	if got := yencMergeDir(t, "x.bin", []int{0, 1}, map[string]string{"x.bin.0": "aa", "x.bin.1": "bb"}, total); got["x.bin"] != "aabb" {
+		t.Errorf("numbered from 0: got %q, want x.bin", got)
+	}
+}

@@ -77,22 +77,42 @@ func (s *SESSION) YencMerge(result *string) {
 			dlog(always, "YencMerge: try merge fn='%s'", filename)
 			var parts []string // the part files in order
 			missing, firstMissing := 0, 0
+			miss := func(number, count int) {
+				if missing == 0 {
+					firstMissing = number
+				}
+				missing += count
+			}
+			last := 0 // highest part number so far: the items are sorted by it
 			for _, item := range items {
+				number := item.segment.Number
+				if number-1 > last {
+					miss(last+1, number-1-last) // the NZB does not list them
+				}
+				last = max(last, number)
 				_, _, _, fp, _ := cache.GetYenc(item) // fp is "/path/to/cache/{nzbhashname}/yenc/[filename}.NNNN" file
 				if FileExists(fp) {
 					parts = append(parts, fp)
-					continue
+				} else {
+					miss(number, 1)
 				}
-				if missing == 0 {
-					firstMissing = item.segment.Number
+			}
+			file := items[0].file
+			for _, segment := range file.Segments {
+				if segment.Number > last { // listed with an invalid message-id: it has no item
+					miss(last+1, segment.Number-last)
+					last = segment.Number
 				}
-				missing++
 			}
 			if missing != 0 {
 				// Nothing is written: under its final name a padded file looked finished, and the
 				// next run, with all parts there, did not replace it. The part files stay for that run.
 				dlog(always, "ERROR YencMerge: fn='%s' not merged: %d parts missing, first partNo=%d (%d parts are there)", filename, missing, firstMissing, len(parts))
 				return
+			}
+			if file.TotalSegments > last {
+				// only a warning: the number pair in the subject may count something else
+				dlog(always, "WARN YencMerge: fn='%s' may be incomplete: %d parts by its subject, the NZB lists %d", filename, file.TotalSegments, last)
 			}
 			// AppendFile appends: a .tmp left by a killed merge would stay in front of the parts
 			if err := os.Remove(target + ".tmp"); err != nil && !os.IsNotExist(err) {
