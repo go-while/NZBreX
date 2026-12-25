@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -76,44 +75,34 @@ func (s *SESSION) YencMerge(result *string) {
 				return
 			}
 			dlog(always, "YencMerge: try merge fn='%s'", filename)
-			deleted := false
-			missingParts := 0
-		mergeItems:
+			var parts []string // the part files in order
+			missing, firstMissing := 0, 0
 			for _, item := range items {
-				partname, _, _, fp, _ := cache.GetYenc(item) // fp is "/path/to/cache/{nzbhashname}/yenc/[filename}.NNNN" file
-				if !FileExists(fp) {
-					missingParts++
-					if strings.HasSuffix(filename, ".par") || strings.HasSuffix(filename, ".par2") {
-						if deleted {
-							continue mergeItems
-						}
-						if cfg.opt.Debug {
-							dlog(always, "WARN YencMerge: missing partNo=%d fn='%s' not merging...", item.segment.Number, filename)
-						}
-						if FileExists(target + ".tmp") {
-							if err := os.Remove(target + ".tmp"); err != nil {
-								dlog(always, "ERROR YencMerge: remove fn='%s'.tmp failed err='%v'", filename, err)
-								return
-							}
-						}
-						deleted = true
-						continue mergeItems
-					}
-					dlog(always, "WARN YencMerge: fn='%s' missing partNo=%d writing %d nullbytes", filename, item.segment.Number, item.segment.Bytes)
-					if err := AppendFileBytes(item.segment.Bytes, target+".tmp"); err != nil {
-						dlog(always, "ERROR YencMerge: AppendFile nullbytes err='%v'", err)
-						return
-					}
-					continue mergeItems
+				_, _, _, fp, _ := cache.GetYenc(item) // fp is "/path/to/cache/{nzbhashname}/yenc/[filename}.NNNN" file
+				if FileExists(fp) {
+					parts = append(parts, fp)
+					continue
 				}
+				if missing == 0 {
+					firstMissing = item.segment.Number
+				}
+				missing++
+			}
+			if missing != 0 {
+				// Nothing is written: under its final name a padded file looked finished, and the
+				// next run, with all parts there, did not replace it. The part files stay for that run.
+				dlog(always, "ERROR YencMerge: fn='%s' not merged: %d parts missing, first partNo=%d (%d parts are there)", filename, missing, firstMissing, len(parts))
+				return
+			}
+			for _, fp := range parts {
 				if cfg.opt.Debug {
-					dlog(always, "... merging part: '%s'", partname)
+					dlog(always, "... merging part: '%s'", filepath.Base(fp))
 				}
-				if err := AppendFile(fp, target+".tmp", cfg.opt.YencDelParts); err != nil {
+				if err := AppendFile(fp, target+".tmp", false); err != nil {
 					dlog(always, "ERROR YencMerge AppendFile err='%v'", err)
 					return
 				}
-			} // end for items
+			}
 
 			// debug verify testhash
 			testhash := ""
@@ -146,17 +135,16 @@ func (s *SESSION) YencMerge(result *string) {
 				dlog(always, "YencMerge: Verify hash OK fn='%s'", filename)
 			} // end debug verify testhash
 
-			if deleted || missingParts > 0 {
-				if cfg.opt.Debug {
-					dlog(always, "YencMerge: missingParts=%d fn='%s' deleted=%t", missingParts, filename, deleted)
-				}
-			}
-
 			// finally rename
-			if !deleted {
-				if err := os.Rename(target+".tmp", target); err != nil {
-					dlog(always, "ERROR YencMerge: move .tmp failed fn='%s' err='%v'", filename, err)
-					return
+			if err := os.Rename(target+".tmp", target); err != nil {
+				dlog(always, "ERROR YencMerge: move .tmp failed fn='%s' err='%v'", filename, err)
+				return
+			}
+			if cfg.opt.YencDelParts { // only now: until the rename they are the only good copy
+				for _, fp := range parts {
+					if err := os.Remove(fp); err != nil {
+						dlog(always, "ERROR YencMerge: remove part err='%v'", err)
+					}
 				}
 			}
 			dlog(always, "YencMerge: OK fn='%s'", filename)
