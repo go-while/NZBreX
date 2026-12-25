@@ -10,7 +10,7 @@ go run -race $(ls *.go|grep -v signals_windows) \
         -checkfirst=true -checkonly=false \
         -nzb="$nzbfile" -provider=provider.json \
 	-cd=/cache/nzbrex -cc=true -debugcache=false \
-	-debug=true -debugcache=true -debugsharedcc=true -debugconnpool=true -debugworker=true -bug=false\
+	-debug=true -debugcache=true -debugsharedcc=true -debugconnpool=true -debugworker=true \
 	-log=false -verbose=true -print430=true \
 	-crc32=false -yencout=false -yencmerge=false -yencdelparts=false \
         -cleanhdrfile=cleanHeaders.txt \
