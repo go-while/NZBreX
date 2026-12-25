@@ -92,7 +92,8 @@ type SESSION struct {
 	proxy                 bool              // flag to signal proxy is used in LaunchSession
 	bootedWorkers         int               // counts how many workers have been booted
 	// unfinished says why GoWorkDivider quit with work left: "stopped" (stop() was called), or it
-	// gave up: "noworkers", "checkersGone", "noProgress", "forceQuit". Empty: the work is complete.
+	// gave up: "noworkers", "checkersGone", "noProgress", "forceQuit". Empty: every article is
+	// settled, which includes those that are dead or failed.
 	// Written by the divider only, read after waitDividerDone.Wait().
 	unfinished string
 } // end type SESSION struct
@@ -314,7 +315,7 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 		return err
 	}
 	if !s.proxy && len(s.providerList) == 0 {
-		return fmt.Errorf("error LaunchSession: no usable provider in '%s': all are disabled or have no MaxConns", cfg.opt.ProvFile)
+		return fmt.Errorf("error LaunchSession: no usable provider in '%s': none is enabled with a Host and MaxConns", cfg.opt.ProvFile)
 	}
 	totalMaxConns := 0
 	for _, provider := range s.providerList {
