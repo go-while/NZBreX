@@ -233,7 +233,7 @@ func (c *Cache) CacheWriter(item *segmentChanItem) (wrote_bytes int) {
 	}
 
 	filename_tmp := filename + ".tmp"
-	file, err := os.OpenFile(filename_tmp, os.O_CREATE|os.O_WRONLY, 0644)
+	file, err := os.OpenFile(filename_tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 	if err != nil {
 		dlog(always, "ERROR CacheWriter OpenFile err='%v'", err)
 		return 0
@@ -363,7 +363,7 @@ func (c *Cache) YencWriter(yitem *yenc_item) (wrote_bytes int) {
 	}
 
 	dlog(always, "DEBUG: Writing yenc part: '%s'", fp_tmp)
-	file, err := os.OpenFile(fp_tmp, os.O_CREATE|os.O_WRONLY, 0644)
+	file, err := os.OpenFile(fp_tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 	if err != nil {
 		dlog(always, "ERROR YencWriter OpenFile failed fp_tmp='%s' err='%v'", fp_tmp, err)
 		c.resetYencFlagsOnErr(yitem.item)

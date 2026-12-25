@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	gotesting "testing" // Workers.go declares a const named testing
 
 	"github.com/go-while/NZBreX/yenc"
@@ -98,4 +99,25 @@ func TestCacheWriterFiles(t *gotesting.T) {
 	if !item.flagCache || !item.flagisYenc {
 		t.Errorf("flagCache=%t flagisYenc=%t, want both", item.flagCache, item.flagisYenc)
 	}
+}
+
+// A .tmp file left by an earlier run is replaced as a whole: the end of a longer
+// one stayed behind the article.
+func TestCacheWriterOldTmp(t *gotesting.T) {
+	c, item, art := testCache(t)
+	_, _, yencdir, part, _ := c.GetYenc(item)
+	if !Mkdir(yencdir) {
+		t.Fatal("no yenc dir")
+	}
+	for _, name := range []string{art, part} {
+		if err := os.WriteFile(name+".tmp", []byte(strings.Repeat("old\n", 100)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.Add2Cache(item)
+	runCacheWriter(c)
+	wantFile(t, art, "line 1\nline 2\n")
+	GCounter.Incr("yencQueueCnt")
+	c.YencWriter(&yenc_item{item: item, yPart: &yenc.Part{Body: []byte("data")}})
+	wantFile(t, part, "data")
 }
