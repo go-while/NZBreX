@@ -78,21 +78,11 @@ func (ps *ProxySession) reply(format string, args ...any) {
 
 // writeDotBlock writes a status line and a dot-terminated block of lines.
 func (ps *ProxySession) writeDotBlock(status string, lines []string) {
-	ps.reply("%s", status)
 	if ps.writeErr != nil {
 		return
 	}
-	dw := ps.CliTp.DotWriter()
-	for _, line := range lines {
-		if _, err := io.WriteString(dw, line+"\n"); err != nil {
-			ps.writeErr = err
-			dw.Close()
-			return
-		}
-	}
-	if err := dw.Close(); err != nil {
-		ps.writeErr = err
-	}
+	// not a DotWriter: that sends an empty line for an empty block
+	_, ps.writeErr = LinesWriter(ps.CliTp.W, status, lines)
 }
 
 // handleConnection manages a single NNTP proxy client connection. The
@@ -145,6 +135,7 @@ func handleConnection(conn net.Conn) {
 	// Send initial welcome message (RFC 3977: 200 or 201)
 	time.Sleep(time.Duration(mrand.Intn(128)) * time.Millisecond) // Random delay to simulate server startup
 	conn.SetWriteDeadline(time.Now().Add(proxyWriteTimeout))
+	conn.SetReadDeadline(ps.ConnectedAt.Add(proxyLoginTimeout)) // on TLS the greeting waits for the client's handshake
 	ps.reply("%d %s", welcomeCode, nntpWelcomeMessage)
 
 	for ps.writeErr == nil {
@@ -260,12 +251,7 @@ func handleConnection(conn net.Conn) {
 func (ps *ProxySession) login(user, password string) bool {
 	conn := ps.Conn
 	time.Sleep(time.Duration(mrand.Intn(128)) * time.Millisecond) // Random delay
-	if !verifyPassword(user, password) {
-		ps.reply("481 Authentication failed")
-		log.Printf("Failed authentication attempt for user '%s' from %s", user, conn.RemoteAddr())
-		return false
-	}
-
+	// before the password check: a new user or password counts for this login
 	proxyMutex.Lock()
 	reload := time.Since(proxyCron) > time.Minute
 	if reload {
@@ -278,35 +264,46 @@ func (ps *ProxySession) login(user, password string) bool {
 			log.Printf("Failed to reload passwd file: %v", err)
 		}
 	}
+	if !verifyPassword(user, password) {
+		ps.reply("481 Authentication failed")
+		log.Printf("Failed authentication attempt for user %s from %s", logQuote(user), conn.RemoteAddr())
+		return false
+	}
 
+	// the replies are written after the unlock: a client that doesn't read must not block other logins
 	proxyMutex.Lock()
-	defer proxyMutex.Unlock()
 	userData, ok := passwdMap[user]
+	conns := CountConns[user]
 	if !ok {
-		// removed by the reload just now
+		proxyMutex.Unlock()
+		// removed just now by the reload of another login
 		ps.reply("481 Authentication failed")
 		return false
 	}
 	if userData.ExpireAt > 0 && time.Now().Unix() > userData.ExpireAt {
+		proxyMutex.Unlock()
 		ps.reply("481 Authentication failed (account expired)")
 		log.Printf("Authentication failed for user '%s' from %s: account expired (ExpireAt: %d, Current: %d)", user, conn.RemoteAddr(), userData.ExpireAt, time.Now().Unix())
 		return false
 	}
-	if userData.MaxConns > 0 && CountConns[user] >= userData.MaxConns {
+	if userData.MaxConns > 0 && conns >= userData.MaxConns {
+		proxyMutex.Unlock()
 		ps.reply("502 Too many connections for this user")
-		log.Printf("Connection denied for user '%s' from %s: too many connections (current: %d, max: %d)", user, conn.RemoteAddr(), CountConns[user], userData.MaxConns)
+		log.Printf("Connection denied for user '%s' from %s: too many connections (current: %d, max: %d)", user, conn.RemoteAddr(), conns, userData.MaxConns)
 		return false
 	}
-	CountConns[user]++
+	conns++
+	CountConns[user] = conns
 	CID++
 	ps.id = CID
+	proxyMutex.Unlock()
 	ps.Authed = true
 	ps.Username = user
 	ps.ExpireAt = userData.ExpireAt
 	ps.Cron = ps.ConnectedAt
 	ps.reply("281 Welcome to NZBreX Proxy! Your conns: %d/%d. Exp: '%v'",
-		CountConns[user], userData.MaxConns, time.Unix(userData.ExpireAt, 0).Format(time.RFC1123Z))
-	dlog(cfg.opt.Debug, "User '%s' authenticated. Active connections for user: %d/%d", user, CountConns[user], userData.MaxConns)
+		conns, userData.MaxConns, time.Unix(userData.ExpireAt, 0).Format(time.RFC1123Z))
+	dlog(cfg.opt.Debug, "User '%s' authenticated. Active connections for user: %d/%d", user, conns, userData.MaxConns)
 	return true
 }
 
@@ -441,17 +438,21 @@ func (ps *ProxySession) handleArticleCommand(command string, args []string) {
 	if byNumber {
 		notFound = "423 No article with that number" // RFC 3977 §6.2.1.3
 	}
+	// true: this group doesn't have the article; false: it was tried and could not tell
 	checkedProviderGroups := make(map[string]bool)
 loopProvider:
 	for _, provider := range ProxyParent.providerList {
-		if provider.NoDownload || (byNumber && !provider.Newsreader) {
-			response = notFound
+		if byNumber && provider != ps.selectedProvider {
+			continue loopProvider // another provider has another article under this number
+		}
+		if provider.NoDownload {
 			continue loopProvider
 		}
 		if checkedProviderGroups[provider.Group] || IsArticleNotFoundAtProviderGroup(cacheKey, provider.Group) {
 			response = notFound
 			continue loopProvider
 		}
+		checkedProviderGroups[provider.Group] = false
 		connitem, err := provider.ConnPool.GetConn()
 		if err != nil {
 			dlog(always, "ERROR GetConn for provider %s: %v", provider.Name, err)
@@ -466,6 +467,7 @@ loopProvider:
 			}
 			if code != 211 {
 				provider.ConnPool.ParkConn(0, connitem, "proxy")
+				checkedProviderGroups[provider.Group] = code == 411 // no such group
 				response = fmt.Sprintf("%d %s", code, msg)
 				continue loopProvider
 			}
@@ -526,7 +528,6 @@ loopProvider:
 			default:
 				provider.ConnPool.ParkConn(0, connitem, "proxy")
 				dlog(cfg.opt.Debug, "proxy: %s for provider %s: code=%d msg='%s'", command, provider.Name, code, msg)
-				response = fmt.Sprintf("%d %s", code, msg) // e.g. 423, 412: forward it
 				continue loopProvider
 			}
 
@@ -552,9 +553,13 @@ loopProvider:
 				continue loopProvider
 			default:
 				dlog(always, "ERROR STAT for provider %s: code=%d msg='%s'", provider.Name, code, msg)
-				response = fmt.Sprintf("%d %s", code, msg)
 				continue loopProvider
 			}
+		}
+	}
+	for _, checked := range checkedProviderGroups {
+		if !checked {
+			response = "" // the article may be there: not 430, which is final for the client
 		}
 	}
 	if response == "" {
