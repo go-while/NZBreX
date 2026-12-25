@@ -1,0 +1,80 @@
+package main
+
+// End-to-end tests: downloads that fail, and accounts that go away for good.
+
+import (
+	"net"
+	gotesting "testing"
+
+	"github.com/go-while/nntp-testkit/fakeserver"
+	"github.com/go-while/nntp-testkit/yenc"
+)
+
+// e2eReader is a provider without uploads that has all files, with the given faults and hook.
+func e2eReader(t *gotesting.T, name string, files []e2eFile, f fakeserver.Faults, hook func(*fakeserver.Conn, string, string, string)) (e2eProvider, *fakeserver.Server) {
+	srv := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, nil), Faults: f,
+		StoreOpts: fakeserver.StoreOptions{ReaderOnly: true, BeforeReply: hook}})
+	return e2eProv(name, srv, false), srv
+}
+
+// a is the only source of an article that b lacks. One dropped connection does not lose the
+// article; when each download fails, the third is the last one and the run ends normally.
+func TestE2EOnlySourceDropsConn(t *gotesting.T) {
+	files := []e2eFile{e2eMakeFile("drop.bin", yenc.Random, 3000, 1000, 1, yenc.Options{})}
+	missing := files[0].ids[1]
+	for _, c := range []struct {
+		name          string
+		faults        fakeserver.Faults
+		hook          func(*fakeserver.Conn, string, string, string)
+		asked, posted int
+	}{
+		{"once", fakeserver.Faults{}, e2eOnNth("ARTICLE", 1, func(c *fakeserver.Conn) { _ = c.Raw().Close() }), 2, 1},
+		{"always", fakeserver.Faults{DropInMultiline: map[string]int{"ARTICLE": 3}}, nil, maxItemFails, 0},
+	} {
+		t.Run(c.name, func(t *gotesting.T) {
+			t.Parallel()
+			a, srvA := e2eReader(t, "a", files, c.faults, c.hook)
+			stB := e2eStore(files, func(id string) bool { return id == missing })
+			b := e2eProv("b", fakeserver.New(t, fakeserver.Options{Store: stB}), true)
+			out := e2eRun(t, t.TempDir(), []e2eProvider{a, b}, files)
+			if asked, posted := srvA.Count("ARTICLE"), len(stB.Posted()); asked != c.asked || posted != c.posted {
+				t.Errorf("%d ARTICLE and %d posts, want %d and %d\n%s", asked, posted, c.asked, c.posted, e2eTail([]byte(out)))
+			}
+		})
+	}
+}
+
+// e2eNoGreeting is an account whose server closes each connection without a word: no worker
+// of it ever starts, but nothing marks it as down while it connects.
+func e2eNoGreeting(t *gotesting.T, name string) e2eProvider {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conn.Close()
+		}
+	}()
+	return e2eProvider{Name: name, Group: name, Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, Enabled: true,
+		NoUpload: true, Newsreader: true, TCPMode: "tcp4", MaxConns: 2, MaxConnErrors: 1}
+}
+
+// Two accounts of one group, a2 never gets a connection. An article that a1 fails to deliver
+// was queued again for a2, taken by a1, and so on without end.
+func TestE2EGroupAccountNeverStarts(t *gotesting.T) {
+	files := []e2eFile{e2eMakeFile("group.bin", yenc.Random, 1000, 1000, 1, yenc.Options{})}
+	a1, srv := e2eReader(t, "a1", files, fakeserver.Faults{DropInMultiline: map[string]int{"ARTICLE": 3}}, nil)
+	a2 := e2eNoGreeting(t, "a2")
+	a1.Group, a2.Group = "a", "a"
+	b := e2eProv("b", fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, func(string) bool { return true })}), true)
+	out := e2eRun(t, t.TempDir(), []e2eProvider{a1, a2, b}, files)
+	if n := srv.Count("ARTICLE"); n != maxItemFails {
+		t.Errorf("%d ARTICLE, want %d\n%s", n, maxItemFails, e2eTail([]byte(out)))
+	}
+}

@@ -218,6 +218,7 @@ type segmentChanItem struct {
 	retryOn          map[int]bool                     // [provider.id]bool
 	errorOn          map[int]bool                     // [provider.id]bool // not in use ... ?!
 	dmcaOn           map[int]bool                     // [provider.id]bool
+	downFails        map[string]int                   // [provider.Group] failed downloads there, see flagDownFailed
 	upFails          map[int]int                      // [provider.id] failed uploads there, see countUpFail
 	article          []string                         // contains the downloaded segment/article
 	head             []string                         // contains the head

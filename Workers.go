@@ -463,6 +463,11 @@ func (s *SESSION) GoWorker(wid int, provider *Provider, waitWorker *sync.WaitGro
 				errStr := ""
 				StartDowns := time.Now()
 				code, err := s.GoDownsRoutine(wid, provider, item, sharedCC)
+				if err != nil {
+					// the slot first: once flagged, the divider may queue the item again at any time
+					memlim.MemReturn("MemRetOnERR", item)
+					s.flagDownFailed(item, provider)
+				}
 				item.PrintItemFlags(cfg.opt.DebugFlags, true, fmt.Sprintf("post-GoDownsRoutine: code=%d", code))
 				processed++
 				s.workDone.Add(1)
@@ -471,10 +476,12 @@ func (s *SESSION) GoWorker(wid int, provider *Provider, waitWorker *sync.WaitGro
 				if err != nil || (code != 220 && code != 920) {
 					if code != 430 {
 						// 430 is a normal error code for GoDownsRoutine, so we don't log it as an error
-						errStr = fmt.Sprintf("ERROR in GoDownsRoutine code='%d' err='%v'. no retry", code, err)
-						dlog(always, "%s", errStr)
+						errStr = fmt.Sprintf("ERROR in GoDownsRoutine code='%d' err='%v'", code, err)
+						dlog(!provider.isDown() || cfg.opt.DebugDR, "%s", errStr)
 					}
-					memlim.MemReturn("MemRetOnERR: "+errStr, item) // memfree GoDownsRoutine on error
+					if err == nil {
+						memlim.MemReturn("MemRetOnERR: "+errStr, item) // memfree GoDownsRoutine on error
+					}
 					continue forGoDownsRoutine
 				}
 				var speedInKBytes float64
@@ -671,7 +678,8 @@ func matchThisDL(item *segmentChanItem) bool {
 	return (!item.flaginDL && !item.flagisDL && !item.flaginUP && !item.flagisUP && !item.flaginDLMEM)
 } // end func matchThisDL
 
-// maxItemFails: after this many failed uploads to a provider it is given up for the item.
+// maxItemFails: after this many failed uploads to a provider, or failed downloads from a
+// provider group, that one is given up for the item.
 const maxItemFails = 3
 
 // countUpFail counts a failed upload to a provider and returns how many there were.
@@ -707,8 +715,33 @@ func (item *segmentChanItem) FlagError(providerId int) {
 
 	item.flaginDL = false
 	item.fails++
-	delete(item.availableOn, providerId)
-	dlog(always, "Flagged item error, will not retry '%s' on providerId=%d", item.segment.ID, providerId)
+	dlog(always, "Flagged item error '%s' on providerId=%d", item.segment.ID, providerId)
+}
+
+// flagDownFailed takes an item whose download failed out of download. The source stays, so the
+// divider queues the item again, until it failed maxItemFails times in this provider group: then
+// the whole group is no source any more. An account that is down only takes itself out, at no
+// cost for the others of its group: their routines read the same channel.
+func (s *SESSION) flagDownFailed(item *segmentChanItem, provider *Provider) {
+	down := provider.isDown()
+	item.mux.Lock()
+	defer item.mux.Unlock()
+	if !down {
+		if item.downFails == nil {
+			item.downFails = make(map[string]int)
+		}
+		item.downFails[provider.Group]++
+		item.fails++
+	}
+	n := item.downFails[provider.Group]
+	for pid, prov := range s.providerList {
+		if prov == provider && down || prov.Group == provider.Group && n >= maxItemFails {
+			item.ignoreDlOn[pid] = true
+			delete(item.availableOn, pid)
+		}
+	}
+	item.flaginDL = false
+	dlog(!down, "WARN download of '%s' failed %d/%d times on group '%s'", item.segment.ID, n, maxItemFails, provider.Group)
 }
 
 func (item *segmentChanItem) FlagDLFailed(providerList []*Provider, providerGroup string) {
@@ -1064,8 +1097,8 @@ type WrappedItem struct {
 const testing = false // set to true to test the worker loop
 // GoWorkDivider is the main worker loop that processes segments
 // noProgressTimeout ends a session whose counters (and finished attempts, workDone)
-// did not move for this long. Note: with UseNoDeadline conns have no read deadline,
-// so a routine blocked on a silent server still holds up waitWorker after this fires.
+// did not move for this long. Longer than connIdleTimeout, which ends a command on a
+// silent server: that failed attempt moves workDone.
 const noProgressTimeout = 3 * time.Minute
 
 func (s *SESSION) GoWorkDivider(waitDivider *sync.WaitGroup, waitDividerDone *sync.WaitGroup) {
