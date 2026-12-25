@@ -86,7 +86,15 @@ func (s *SESSION) GoBootWorkers(waitDivider *sync.WaitGroup, workerWGconnReady *
 				}
 				// check of capabilities
 				dlog(cfg.opt.Debug, "GoBootWorkers: check capabilities for provider '%s' connitem='%#v'", provider.Name, connitem)
-				if err := checkCapabilities(provider, connitem); err != nil {
+				err = checkCapabilities(provider, connitem)
+				if err != nil {
+					// one broken exchange must not cost the provider its uploads: once more on a new conn
+					dlog(always, "WARN Provider '%s' check capabilities failed, retry: %v", provider.Name, err)
+					if connitem, cerr := provider.ConnPool.GetConn(); cerr == nil {
+						err = checkCapabilities(provider, connitem)
+					}
+				}
+				if err != nil {
 					dlog(always, "WARN Provider '%s' force NoUpload=true err=\"%v\" ", provider.Name, err)
 					provider.NoUpload = true
 				}

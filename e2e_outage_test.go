@@ -94,3 +94,17 @@ func TestE2EStatRefused(t *gotesting.T) {
 		t.Errorf("refused articles reported as missing\n%s", e2eTail([]byte(out)))
 	}
 }
+
+// b drops the connection of the first CAPABILITIES: it is asked again and
+// still gets the article it lacks.
+func TestE2ECapabilitiesRetry(t *gotesting.T) {
+	files := e2eFiles()
+	missing := files[0].ids[1]
+	srvA := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, nil), StoreOpts: fakeserver.StoreOptions{ReaderOnly: true}})
+	srvB := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, func(id string) bool { return id == missing }),
+		StoreOpts: fakeserver.StoreOptions{BeforeReply: e2eOnNth("CAPABILITIES", 1, func(c *fakeserver.Conn) { _ = c.Raw().Close() })}})
+	out := e2eRun(t, t.TempDir(), []e2eProvider{e2eProv("a", srvA, false), e2eProv("b", srvB, true)}, files)
+	if n := srvB.Count("POST"); n != 1 || strings.Contains(out, "force NoUpload=true") {
+		t.Errorf("b got %d POST commands, want 1\n%s", n, e2eTail([]byte(out)))
+	}
+}
