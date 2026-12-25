@@ -76,7 +76,7 @@ func (s *SESSION) GoBootWorkers(waitDivider *sync.WaitGroup, workerWGconnReady *
 				if err != nil {
 					dlog(always, "ERROR Boot Provider '%s' err='%v'", provider.Name, err)
 					// Release waitWorker and waitPool counters for all workers that won't be started
-					s.checkersExit(provider, provider.MaxConns) // their check routines never start
+					s.workersFailed(provider, provider.MaxConns, err)
 					for i := 0; i < provider.MaxConns; i++ {
 						waitWorker.Done() // 3 times per worker
 						waitWorker.Done()
@@ -210,6 +210,16 @@ func (s *SESSION) checkersExit(provider *Provider, n int) {
 	s.checkers[provider.Group].exit(n)
 }
 
+// workersFailed notes that n workers of provider, and so their check routines, never start.
+// Without any worker the account is down: GetConn does not mark each failure (the server closed
+// the conn without a greeting), and the divider would queue articles for the account for ever.
+func (s *SESSION) workersFailed(provider *Provider, n int, err error) {
+	s.checkersExit(provider, n)
+	if provider.noWorker.Add(int64(n)) >= int64(provider.MaxConns) && !s.stopped() {
+		provider.markDown(err)
+	}
+}
+
 // allCheckersGone reports whether every check routine of every group has exited:
 // from then on no item's checkedOn changes anymore.
 func (s *SESSION) allCheckersGone() bool {
@@ -326,7 +336,7 @@ func (s *SESSION) GoWorker(wid int, provider *Provider, waitWorker *sync.WaitGro
 			waitWorker.Done()
 			// release this GoWorker from the pool
 			waitPool.Done()
-			s.checkersExit(provider, 1) // its check routine never starts
+			s.workersFailed(provider, 1, err)
 			dlog(always, "ERROR GoWorker (%d) failed to get shared conn for '%s' err='%v' close worker", wid, provider.Name, err)
 			return
 		}

@@ -146,6 +146,7 @@ type Provider struct {
 	// its own provider copies, so it only lasts for the session. Never set in proxy mode.
 	down     atomic.Bool
 	checking atomic.Int64 // check routines at work
+	noWorker atomic.Int64 // workers that never start, see workersFailed
 	id       int          // will be set in loadProviderList
 	// flags
 	capabilities struct {

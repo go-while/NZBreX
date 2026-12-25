@@ -71,18 +71,32 @@ func e2eNoGreeting(t *gotesting.T, name string) e2eProvider {
 		NoUpload: true, Newsreader: true, TCPMode: "tcp4", MaxConns: 2, MaxConnErrors: 1}
 }
 
-// Two accounts of one group, a2 never gets a connection. An article that a1 fails to deliver
-// was queued again for a2, taken by a1, and so on without end.
+// Two accounts of one group, a2 never gets a connection. An article that a1 fails to deliver,
+// or was to deliver when it went away, was queued again for a2, taken by a1, and so on without end.
 func TestE2EGroupAccountNeverStarts(t *gotesting.T) {
 	files := []e2eFile{e2eMakeFile("group.bin", yenc.Random, 1000, 1000, 1, yenc.Options{})}
-	a1, srv := e2eReader(t, "a1", files, fakeserver.Faults{DropInMultiline: map[string]int{"ARTICLE": 3}}, nil)
-	a2 := e2eNoGreeting(t, "a2")
-	a1.Group, a2.Group = "a", "a"
-	b := e2eProv("b", fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, func(string) bool { return true })}), true)
-	out := e2eRun(t, t.TempDir(), []e2eProvider{a1, a2, b}, files)
-	if n := srv.Count("ARTICLE"); n != maxItemFails {
-		t.Errorf("%d ARTICLE, want %d\n%s", n, maxItemFails, e2eTail([]byte(out)))
+	provs := func(a1 e2eProvider) []e2eProvider {
+		a2 := e2eNoGreeting(t, "a2")
+		a1.Group, a2.Group, a1.MaxConnErrors = "a", "a", 1
+		stB := e2eStore(files, func(string) bool { return true })
+		return []e2eProvider{a1, a2, e2eProv("b", fakeserver.New(t, fakeserver.Options{Store: stB}), true)}
 	}
+	t.Run("a1 fails", func(t *gotesting.T) {
+		t.Parallel()
+		a1, srv := e2eReader(t, "a1", files, fakeserver.Faults{DropInMultiline: map[string]int{"ARTICLE": 3}}, nil)
+		out := e2eRun(t, t.TempDir(), provs(a1), files)
+		if n := srv.Count("ARTICLE"); n != maxItemFails {
+			t.Errorf("%d ARTICLE, want %d\n%s", n, maxItemFails, e2eTail([]byte(out)))
+		}
+	})
+	t.Run("a1 goes away", func(t *gotesting.T) {
+		t.Parallel()
+		a1, _ := e2eReader(t, "a1", files, fakeserver.Faults{}, e2eOnNth("ARTICLE", 1, func(c *fakeserver.Conn) {
+			_ = c.Raw().Close() // before the reply
+			go c.Server().Close()
+		}))
+		e2eProviderDown(t, provs(a1), files, "a")
+	})
 }
 
 // The log line for a 430 to ARTICLE read the item's maps without its lock, while the divider
