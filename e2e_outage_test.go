@@ -135,12 +135,12 @@ func TestE2EStatOddReply(t *gotesting.T) {
 	}
 }
 
-// An account that refuses every STAT: the run ends, and nothing is reported as missing.
+// An account that refuses every STAT: the run ends and fails, and nothing is reported as missing.
 func TestE2EStatRefused(t *gotesting.T) {
 	files := e2eFiles()
 	srv := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, nil), StoreOpts: fakeserver.StoreOptions{ReaderOnly: true},
 		Faults: fakeserver.Faults{Override: map[string][]string{"STAT": {"502 Access denied"}}}})
-	out := e2eRun(t, t.TempDir(), []e2eProvider{e2eProv("a", srv, false)}, files, "-checkonly")
+	out := e2eGaveUp(t, []e2eProvider{e2eProv("a", srv, false)}, files, "errors", "-checkonly")
 	if !strings.Contains(out, "avail: 0 | miss: 0 | @ 'a'") {
 		t.Errorf("refused articles reported as missing\n%s", e2eTail([]byte(out)))
 	}

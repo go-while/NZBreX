@@ -145,11 +145,11 @@ func TestDownload430Race(t *gotesting.T) {
 }
 
 // e2eGaveUp runs NZBreX, wants it to fail for that reason, and returns its output.
-func e2eGaveUp(t *gotesting.T, provs []e2eProvider, files []e2eFile, reason string) string {
+func e2eGaveUp(t *gotesting.T, provs []e2eProvider, files []e2eFile, reason string, args ...string) string {
 	t.Helper()
 	dir := t.TempDir()
 	e2eWriteNZB(t, filepath.Join(dir, "job.nzb"), files)
-	cmd := e2eCmd(t, dir, provs, "-nzb", "job.nzb", "-cd", "cache")
+	cmd := e2eCmd(t, dir, provs, append(args, "-nzb", "job.nzb", "-cd", "cache")...)
 	out, _ := cmd.CombinedOutput()
 	if code := cmd.ProcessState.ExitCode(); code != 1 || !strings.Contains(string(out), "gave up ("+reason) {
 		t.Errorf("exit code %d, want 1 and the reason %s\n%s", code, reason, e2eTail(out))
