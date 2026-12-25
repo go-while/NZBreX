@@ -145,6 +145,7 @@ func handleConnection(conn net.Conn) {
 	// Send initial welcome message (RFC 3977: 200 or 201)
 	time.Sleep(time.Duration(mrand.Intn(128)) * time.Millisecond) // Random delay to simulate server startup
 	conn.SetWriteDeadline(time.Now().Add(proxyWriteTimeout))
+	conn.SetReadDeadline(ps.ConnectedAt.Add(proxyLoginTimeout)) // on TLS the greeting waits for the client's handshake
 	ps.reply("%d %s", welcomeCode, nntpWelcomeMessage)
 
 	for ps.writeErr == nil {
