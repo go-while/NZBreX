@@ -189,7 +189,7 @@ func ParseFlags() {
 			log.Fatalf("-proxyadduser: expires must be a future timestamp, got %d", expires)
 		}
 		// Compose new passwd file name
-		newPasswdFile := fmt.Sprintf("%s.new.%d.%d", cfg.opt.ProxyPasswdFile, time.Now().Unix(), mrand.Intn(65535))
+		newPasswdFile := fmt.Sprintf("%s.new.%d.%d", cfg.opt.ProxyPasswdFile, time.Now().UnixNano(), mrand.Intn(65535)) // ns: see addWebUser
 		userData := &UserData{
 			Username: username,
 			Password: password,
