@@ -430,22 +430,26 @@ func TestGetConnGiveUpMarksDown(t *gotesting.T) {
 }
 
 // The proxy paid GetConn's dial retries again for every request while a provider
-// was unreachable. It now pauses dialing, but still uses parked conns and dials
-// again once a dial worked.
+// was unreachable or rejected the login. It now pauses dialing, but still uses
+// parked conns and dials again once a dial worked.
 func TestProxyPausesDialingAfterGiveUp(t *gotesting.T) {
-	c := testPool(t, closedAddr(t))
-	c.s = &SESSION{proxy: true}
-	c.provider.MaxConnErrors = 1
-	if _, err := c.GetConn(); err == nil {
-		t.Fatal("GetConn from a closed port: want an error")
-	}
-	start := time.Now()
-	_, err := c.GetConn()
-	if took := time.Since(start); err == nil || took > time.Second {
-		t.Fatalf("second GetConn: took %v, err=%v; want an error at once", took, err)
-	}
-	if c.provider.isDown() {
-		t.Error("a proxy provider was marked down")
+	rejects := serveScript(t, func(_ string, w net.Conn) { io.WriteString(w, "481 rejected\r\n") })
+	var c *ConnPool
+	for _, addr := range []string{rejects, closedAddr(t)} {
+		c = testPool(t, addr)
+		c.s, c.wants_auth = &SESSION{proxy: true}, addr == rejects
+		c.provider.MaxConnErrors = 1
+		if _, err := c.GetConn(); err == nil {
+			t.Fatal("GetConn: want an error")
+		}
+		start := time.Now()
+		_, err := c.GetConn()
+		if took := time.Since(start); err == nil || took > time.Second {
+			t.Fatalf("second GetConn: took %v, err=%v; want an error at once", took, err)
+		}
+		if c.provider.isDown() {
+			t.Error("a proxy provider was marked down")
+		}
 	}
 
 	parked := pipeItem(t, c)

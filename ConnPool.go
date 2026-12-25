@@ -608,15 +608,14 @@ getConnFromPool:
 					// we have retried too often
 					dlog(cfg.opt.DebugConnPool, "ERROR in ConnPool GetConn: retried %d times to get a new conn '%s' giving up! aerr='%v'", retried, c.provider.Name, aerr)
 					err = aerr
-					dialFailed := errors.Is(aerr, errDial)
-					if c.s != nil && !c.provider.hasOpenConns() {
+					if c.s != nil && (errors.Is(aerr, errDial) || errors.Is(aerr, errLogin)) && !c.provider.hasOpenConns() {
 						// not when other conns still work: the provider may only refuse more of them
-						if c.s.proxy && dialFailed {
+						if c.s.proxy {
 							// the proxy's pools live as long as the process: never mark them down
 							c.mux.Lock()
 							c.dialErr, c.dialErrAt = aerr, time.Now()
 							c.mux.Unlock()
-						} else if !c.s.proxy && (dialFailed || errors.Is(aerr, errLogin)) {
+						} else {
 							c.provider.markDown(aerr)
 						}
 					}
