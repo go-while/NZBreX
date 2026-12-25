@@ -288,7 +288,7 @@ func (c *Cache) GetYenc(item *segmentChanItem) (filename string, filename_tmp st
 	filename = fmt.Sprintf("%s.%0"+item.s.D+"d", yencBaseName(item.file), item.segment.Number)
 	// a part posted twice may be written by two writers at once: each needs its own .tmp
 	filename_tmp = fmt.Sprintf("%s.%.8s.tmp", filename, item.hashedId)
-	yencdir = filepath.Join(c.cachedir, *item.nzbhashname, "yenc")
+	yencdir = filepath.Join(c.cachedir, item.s.yencHashedname, "yenc")
 	fp = filepath.Join(yencdir, filename)
 	fp_tmp = filepath.Join(yencdir, filename_tmp)
 	return

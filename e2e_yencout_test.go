@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"syscall"
 	gotesting "testing"
@@ -70,4 +71,20 @@ func TestE2EMergeSameName(t *gotesting.T) {
 	out := e2eRun(t, dir, []e2eProvider{e2eProv("a", srv, false)}, files, "-dlall", "-crc32", "-yencout", "-yencmerge")
 	files[1].name = "2-x.bin"
 	e2eCheckMerged(t, dir, files, out)
+}
+
+// Another NZB with the same name and the same file name in it gets its own file, not
+// the parts of the first one.
+func TestE2EMergeSameNZBName(t *gotesting.T) {
+	files := e2eSameName()
+	srv := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, nil), StoreOpts: fakeserver.StoreOptions{ReaderOnly: true}})
+	dir := t.TempDir()
+	for i := range files {
+		out := e2eRun(t, dir, []e2eProvider{e2eProv("a", srv, false)}, files[i:i+1], "-dlall", "-crc32", "-yencout", "-yencmerge")
+		e2eCheckMerged(t, dir, files[i:i+1], out)
+		merged, _ := filepath.Glob(filepath.Join(dir, "cache", "*", "yenc", "x.bin"))
+		for _, m := range merged { // the user takes it away
+			os.Remove(m)
+		}
+	}
 }

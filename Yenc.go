@@ -56,7 +56,7 @@ func (s *SESSION) YencMerge(result *string) {
 				dlog(always, "ERROR YencMerge: refusing filename %q from the subject", filename)
 				return
 			}
-			target := filepath.Join(cfg.opt.Cachedir, s.nzbHashedname, "yenc", safe)
+			target := filepath.Join(cfg.opt.Cachedir, s.yencHashedname, "yenc", safe)
 			if FileExists(target) {
 				dlog(always, "ERROR YencMerge: exists target='%s'", target)
 				return
@@ -80,7 +80,7 @@ func (s *SESSION) YencMerge(result *string) {
 					miss(last+1, number-1-last) // the NZB does not list them
 				}
 				last = max(last, number)
-				_, _, _, fp, _ := cache.GetYenc(item) // fp is "/path/to/cache/{nzbhashname}/yenc/[filename}.NNNN" file
+				_, _, _, fp, _ := cache.GetYenc(item) // fp is "/path/to/cache/{yencHashedname}/yenc/[filename}.NNNN" file
 				if FileExists(fp) {
 					parts = append(parts, fp)
 				} else {
@@ -162,7 +162,7 @@ func (s *SESSION) YencMerge(result *string) {
 					}
 				}
 			}
-			dlog(always, "YencMerge: OK fn='%s'", filename)
+			dlog(always, "YencMerge: OK fn='%s' target='%s'", filename, target)
 		}(items, &waitMerge) // end go func
 	} // end for files
 

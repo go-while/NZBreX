@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"log"
 	"path/filepath"
@@ -53,6 +54,7 @@ type SESSION struct {
 	sessId         uint64          // session ID
 	nzbName        string          // test.nzb
 	nzbHashedname  string          // the hashed name of the full filename with .extension
+	yencHashedname string          // folder of the yEnc parts and merged files: nzbHashedname and a hash of the articles
 	nzbPath        string          // /path/to/nzbDir/test.nzb(.gz)
 	nzbFile        *nzbparser.Nzb  // the parsed NZB file structure
 	nzbSize        int64           // the byte size of all the files in the nzb. will be > 0 if nzbFile is loaded or has been loaded before
@@ -301,6 +303,12 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 			if len(segmentList) == 0 {
 				return fmt.Errorf("error LaunchSession: no valid segment in NZB '%s'", s.nzbPath)
 			}
+			// another NZB with the same file name must not find the yEnc parts of this one
+			articles := sha256.New()
+			for _, item := range segmentList {
+				fmt.Fprintln(articles, item.file.Filename, item.segment.Number, item.segment.ID)
+			}
+			s.yencHashedname = fmt.Sprintf("%s-%x", s.nzbHashedname, articles.Sum(nil)[:8])
 			s.mux.Lock()
 			s.segmentList = segmentList
 			s.mux.Unlock()
