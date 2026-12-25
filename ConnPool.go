@@ -10,6 +10,7 @@ package main
  */
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -71,13 +72,30 @@ var (
 type idleConn struct {
 	net.Conn
 	idle atomic.Int64 // time.Duration; 0 = off
+	line int          // bytes read since the last line feed
 }
+
+// minMaxLine: the line limit of idleConn is -maxartsize, but not less than this.
+const minMaxLine = 64 << 10
+
+var errReplyLineTooLong = errors.New("reply line too long")
 
 func (c *idleConn) Read(p []byte) (int, error) {
 	if d := time.Duration(c.idle.Load()); d > 0 {
 		c.Conn.SetReadDeadline(time.Now().Add(d))
 	}
-	return c.Conn.Read(p)
+	// textproto collects a line without any limit: end one that is longer than an article
+	// may be. The error stays, bufio hands out what came before it as a line.
+	if c.line > max(cfg.opt.MaxArtSize, minMaxLine) {
+		return 0, errReplyLineTooLong
+	}
+	n, err := c.Conn.Read(p)
+	if i := bytes.LastIndexByte(p[:n], '\n'); i >= 0 {
+		c.line = n - i - 1
+	} else {
+		c.line += n
+	}
+	return n, err
 }
 
 func (c *idleConn) Write(p []byte) (int, error) {

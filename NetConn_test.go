@@ -230,3 +230,25 @@ func TestReadDotLinesDamagedArticle(t *gotesting.T) {
 		}
 	}
 }
+
+// -maxartsize did not stop a line without an end (it was collected whole before
+// the check) nor endless empty lines (they counted as 0 bytes).
+func TestReadDotLinesBoundsMemory(t *gotesting.T) {
+	yencModesSetup(t)
+	cfg.opt.YencCRC, cfg.opt.MaxArtSize = false, 64<<10
+	for name, body := range map[string]string{"endless line": strings.Repeat("a", 1<<20), "empty lines": strings.Repeat("\r\n", 1<<19)} {
+		cli, srv := net.Pipe()
+		sent := make(chan int, 1)
+		go func() {
+			n, _ := srv.Write([]byte("Message-ID: <a@b>\r\n\r\n" + body))
+			srv.Close()
+			sent <- n
+		}()
+		conn := &idleConn{Conn: cli}
+		_, _, _, err := readDotLines(&ConnItem{c: testPool(t, ""), conn: conn, srvtp: textproto.NewConn(conn)}, testItem("<a@b>"), cmdARTICLE)
+		cli.Close()
+		if n := <-sent; err == nil || n > 128<<10 {
+			t.Errorf("%s: %d bytes read, err=%v; want an error soon after 64 KiB", name, n, err)
+		}
+	}
+}

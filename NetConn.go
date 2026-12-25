@@ -458,6 +458,7 @@ func readDotLines(connitem *ConnItem, item *segmentChanItem, command string) (co
 	}()
 	startReadLines := time.Now()
 	i := 0
+	emptyLines := 0
 readlines:
 	for {
 		// read 1 line from the textproto.Conn
@@ -472,7 +473,10 @@ readlines:
 		// see every line thats coming in
 		//dlog( "readArticleDotLines: seg.Id='%s' line='%s'", segment.ID, line)
 		rxb += len(line)
-		if IsItemCommand(command) && rxb > cfg.opt.MaxArtSize {
+		if len(line) == 0 {
+			emptyLines++ // rxb doesn't grow, the content does
+		}
+		if IsItemCommand(command) && rxb+2*emptyLines > cfg.opt.MaxArtSize {
 			// max article size reached, stop reading
 			// this is a DoS protection, so we do not read more than maxartsize
 			err = fmt.Errorf("error readDotLines: maxartsize=%d > rxb=%d seg.Id='%s' what='%s'", cfg.opt.MaxArtSize, rxb, item.segment.ID, command)
