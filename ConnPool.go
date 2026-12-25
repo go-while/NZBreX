@@ -703,9 +703,7 @@ func (c *ConnPool) CloseConn(connitem *ConnItem, sharedConnChan chan *ConnItem) 
 // closeConnOnce closes an open connitem and decrements the open counters.
 // The caller checked connitem.conn != nil; conn is set to nil here, so it runs once per conn.
 func (c *ConnPool) closeConnOnce(connitem *ConnItem) {
-	if cfg.opt.DebugConnPool {
-		GCounter.Incr("TOTAL_DisConns")
-	}
+	GCounter.Incr("TOTAL_DisConns") // always, like TOTAL_NewConns: /api/stats subtracts the two
 	if connitem.srvtp != nil {
 		// close the textproto connection
 		if err := connitem.srvtp.Close(); err != nil {

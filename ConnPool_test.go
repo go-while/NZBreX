@@ -22,6 +22,9 @@ import (
 // GetConn dial past MaxConns. Each call must still pass the shared-conn token on.
 func TestCloseConnNilSafeAndDecrementsOnce(t *gotesting.T) {
 	testCfg()
+	if GCounter == nil {
+		GCounter = NewCounter(10)
+	}
 	prov := &Provider{Name: "p", MaxConns: 2, OpenConns: 1, mux: &loggedrwmutex.LoggedSyncRWMutex{Name: "p"}}
 	c := &ConnPool{provider: prov, openConns: 1, pool: make(chan *ConnItem, 2),
 		mux: &loggedrwmutex.LoggedSyncRWMutex{Name: "pool-p"}}
@@ -463,4 +466,21 @@ func TestProxyPausesDialingAfterGiveUp(t *gotesting.T) {
 		t.Fatalf("GetConn after a dial worked: %v", err)
 	}
 	c.CloseConn(ci, nil)
+}
+
+// /api/stats reports TOTAL_NewConns - TOTAL_DisConns as open_connections, but closed
+// conns were counted only with -debugconnpool.
+func TestClosedConnsAreCounted(t *gotesting.T) {
+	c := testPool(t, serve(t, "200 ready\r\n"))
+	opened, closed := GCounter.GetValue("TOTAL_NewConns"), GCounter.GetValue("TOTAL_DisConns")
+	ci, err := c.GetConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.CloseConn(ci, nil)
+	c.CloseConn(ci, nil) // a second close counts nothing
+	opened, closed = GCounter.GetValue("TOTAL_NewConns")-opened, GCounter.GetValue("TOTAL_DisConns")-closed
+	if opened != 1 || closed != 1 {
+		t.Errorf("one conn opened and closed: counted %d opened, %d closed", opened, closed)
+	}
 }
