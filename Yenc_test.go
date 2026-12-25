@@ -70,3 +70,15 @@ func TestYencMergeMissingPart(t *gotesting.T) {
 		t.Errorf("all parts there: got %q, want only x.bin", got)
 	}
 }
+
+// A .tmp left by an earlier merge is not part of the file, and none is left behind.
+func TestYencMergeOldTmp(t *gotesting.T) {
+	got := yencMergeDir(t, "x.bin", []int{1, 2}, map[string]string{"x.bin.1": "aa", "x.bin.2": "bb", "x.bin.tmp": "old"}, nil)
+	if want := map[string]string{"x.bin.1": "aa", "x.bin.2": "bb", "x.bin": "aabb"}; !maps.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	parts := map[string]string{"x.par2.1": "aa", "x.par2.3": "cc"}
+	if got := yencMergeDir(t, "x.par2", []int{1, 2, 3}, parts, nil); !maps.Equal(got, parts) {
+		t.Errorf("par2 with a missing part: got %q, want only the parts", got)
+	}
+}

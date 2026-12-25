@@ -94,6 +94,12 @@ func (s *SESSION) YencMerge(result *string) {
 				dlog(always, "ERROR YencMerge: fn='%s' not merged: %d parts missing, first partNo=%d (%d parts are there)", filename, missing, firstMissing, len(parts))
 				return
 			}
+			// AppendFile appends: a .tmp left by a killed merge would stay in front of the parts
+			if err := os.Remove(target + ".tmp"); err != nil && !os.IsNotExist(err) {
+				dlog(always, "ERROR YencMerge: remove old .tmp fn='%s' err='%v'", filename, err)
+				return
+			}
+			defer os.Remove(target + ".tmp") // on errors: after the rename there is none
 			for _, fp := range parts {
 				if cfg.opt.Debug {
 					dlog(always, "... merging part: '%s'", filepath.Base(fp))
