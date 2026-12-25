@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"github.com/go-while/NZBreX/rapidyenc"
+	"io"
 	"net"
 	"net/textproto"
 	"runtime"
@@ -249,6 +250,47 @@ func TestReadDotLinesBoundsMemory(t *gotesting.T) {
 		cli.Close()
 		if n := <-sent; err == nil || n > 128<<10 {
 			t.Errorf("%s: %d bytes read, err=%v; want an error soon after 64 KiB", name, n, err)
+		}
+	}
+}
+
+// A provider that keeps sending a little of a reply renewed the idle timeout
+// forever, also after the session had stopped. A reply that ends in time is kept.
+func TestStopEndsTricklingReply(t *gotesting.T) {
+	yencModesSetup(t)
+	cfg.opt.YencCRC = false
+	shortIdle(t, 2*time.Second)
+	for _, endless := range []bool{false, true} {
+		stop := make(chan struct{})
+		c := testPool(t, serveScript(t, func(_ string, w net.Conn) {
+			io.WriteString(w, "220 0 <a@b>\r\nMessage-ID: <a@b>\r\n\r\n")
+			for i := 0; endless || i < 15; i++ { // 1.5 s, the stop comes after 1.2 s
+				time.Sleep(100 * time.Millisecond)
+				if _, err := io.WriteString(w, "a"); err != nil {
+					return
+				}
+			}
+			io.WriteString(w, "\r\n.\r\n")
+		}))
+		c.sessStop = stop
+		ci, err := c.connect()
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, _, _, err := CMD(ci, testItem("<a@b>"), cmdARTICLE)
+			done <- err
+		}()
+		time.Sleep(1200 * time.Millisecond)
+		close(stop)
+		select {
+		case err := <-done:
+			if (err != nil) != endless {
+				t.Errorf("endless=%t: err=%v", endless, err)
+			}
+		case <-time.After(8 * time.Second):
+			t.Fatalf("endless=%t: still reading 8 s after the stop", endless)
 		}
 	}
 }
