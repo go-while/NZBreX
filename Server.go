@@ -78,21 +78,11 @@ func (ps *ProxySession) reply(format string, args ...any) {
 
 // writeDotBlock writes a status line and a dot-terminated block of lines.
 func (ps *ProxySession) writeDotBlock(status string, lines []string) {
-	ps.reply("%s", status)
 	if ps.writeErr != nil {
 		return
 	}
-	dw := ps.CliTp.DotWriter()
-	for _, line := range lines {
-		if _, err := io.WriteString(dw, line+"\n"); err != nil {
-			ps.writeErr = err
-			dw.Close()
-			return
-		}
-	}
-	if err := dw.Close(); err != nil {
-		ps.writeErr = err
-	}
+	// not a DotWriter: that sends an empty line for an empty block
+	_, ps.writeErr = LinesWriter(ps.CliTp.W, status, lines)
 }
 
 // handleConnection manages a single NNTP proxy client connection. The

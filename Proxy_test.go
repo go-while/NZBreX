@@ -2,8 +2,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"net/textproto"
 	"os"
@@ -174,5 +176,73 @@ func TestProxyRefusedSilentTLSClientKeepsAccepting(t *gotesting.T) {
 	silent.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := silent.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("the silent client was not closed: err=%v", err)
+	}
+}
+
+// proxyUpstream is a provider whose server answers a command line with
+// replies[line]; "" closes the connection, a line not listed gets 500.
+func proxyUpstream(t *gotesting.T, name string, replies map[string]string) *Provider {
+	t.Helper()
+	srv := fakeserver.New(t, fakeserver.Options{Handler: func(c *fakeserver.Conn) {
+		for {
+			line, err := c.ReadLine()
+			if err != nil {
+				return
+			}
+			reply, ok := replies[line]
+			if !ok {
+				reply = "500 unknown command"
+			}
+			if reply == "" {
+				return
+			}
+			c.WriteLines(strings.Split(reply, "\n")...)
+		}
+	}})
+	p := testPool(t, srv.Addr()).provider // MaxConns 1
+	p.Name, p.Group, p.Newsreader = name, name, true
+	p.ConnPool.Counter = NewCounter(4)
+	return p
+}
+
+// proxySession returns a function that runs a command in a logged-in session
+// over provs and returns what the client gets.
+func proxySession(t *gotesting.T, provs ...*Provider) func(line string) string {
+	t.Helper()
+	testCfg()
+	oldParent, oldCache, oldMax := ProxyParent, articleNotFound, cfg.opt.MaxArtSize
+	ProxyParent = &SESSION{providerList: provs}
+	articleNotFound = &ArticleNotFound{Map: make(map[string]map[string]time.Time)}
+	cfg.opt.MaxArtSize = 1 << 20
+	t.Cleanup(func() { ProxyParent, articleNotFound, cfg.opt.MaxArtSize = oldParent, oldCache, oldMax })
+	var out bytes.Buffer
+	ps := &ProxySession{Authed: true, Username: "somereader", ExpireAt: time.Now().Add(time.Hour).Unix(), Cron: time.Now(),
+		CliTp: textproto.NewConn(struct {
+			io.ReadWriter
+			io.Closer
+		}{&out, io.NopCloser(nil)})}
+	return func(line string) string {
+		out.Reset()
+		f := strings.Fields(line)
+		if err := ps.handleRequest(f[0], f[1:]); err != nil {
+			t.Errorf("%s: %v", line, err)
+		}
+		return out.String()
+	}
+}
+
+// An empty list reached the client as one empty line.
+func TestProxyRelaysBlocksUnchanged(t *gotesting.T) {
+	cmd := proxySession(t, proxyUpstream(t, "a", map[string]string{
+		"LIST ACTIVE none.*": "215 list\n.",
+		"LIST NEWSGROUPS":    "215 list\na.b text\n\n..dot\n.",
+	}))
+	for line, want := range map[string]string{
+		"LIST ACTIVE none.*": "215 list\r\n.\r\n",
+		"LIST NEWSGROUPS":    "215 list\r\na.b text\r\n\r\n..dot\r\n.\r\n",
+	} {
+		if got := cmd(line); got != want {
+			t.Errorf("%s: got %q, want %q", line, got, want)
+		}
 	}
 }
