@@ -1176,11 +1176,10 @@ forever:
 				doContinue = true
 			}
 
-			if len(item.missingOn) == 0 && s.onAllProviders(item) && !wantDownload(item) {
-				// on every provider: confirmed there, or uploaded there by us.
-				// (An upload sets uploadedTo, not availableOn, so this used to
-				// count uploaded items as "no upload target" and the run only
-				// ended through close case #8.)
+			if (item.flagisUP || len(item.missingOn) == 0 && s.onAllProviders(item)) && !wantDownload(item) {
+				// on every provider, or uploaded by us: once is enough, the article
+				// spreads from there. (An uploaded item that another provider lacks was
+				// not counted at all, and the run only ended by the force quit.)
 				allOk++
 				done++
 				doContinue = true

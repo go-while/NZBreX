@@ -112,8 +112,9 @@ func (s *SESSION) GoCheckRoutine(wid int, provider *Provider, item *segmentChanI
 				item.missingOn[id] = true
 				err = nil // reset error
 			case 451:
-				// 451: DMCA on this provider
+				// 451: DMCA on this provider: no source, and without another one the item is dead
 				item.dmcaOn[id] = true
+				item.ignoreDlOn[id] = true
 				err = nil // reset error
 
 			default:

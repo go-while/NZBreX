@@ -135,3 +135,27 @@ func TestE2ENoValidSegmentFails(t *gotesting.T) {
 	}
 	e2eFails(t, dir, []e2eProvider{e2eProv("a", srv, false)}, "no valid segment")
 }
+
+// Runs that did all they could end by themselves: e2eRun wants exit code 0, and
+// the force quit, which ended them, counts as giving up.
+func TestE2ESettledRunsSucceed(t *gotesting.T) {
+	files := e2eFiles()
+	id := files[0].ids[1]
+	reader := fakeserver.StoreOptions{ReaderOnly: true}
+	missing := func() *fakeserver.Server {
+		return fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, func(s string) bool { return s == id })})
+	}
+	t.Run("two upload targets", func(t *gotesting.T) {
+		srvA := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, nil), StoreOpts: reader})
+		srvB, srvC := missing(), missing()
+		out := e2eRun(t, t.TempDir(), []e2eProvider{e2eProv("a", srvA, false), e2eProv("b", srvB, true), e2eProv("c", srvC, true)}, files)
+		if n := srvB.Count("POST") + srvC.Count("POST"); n != 1 {
+			t.Errorf("%d POST commands, want one upload\n%s", n, e2eTail([]byte(out)))
+		}
+	})
+	t.Run("taken down", func(t *gotesting.T) {
+		srvA := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, nil), StoreOpts: reader,
+			Faults: fakeserver.Faults{OverrideLine: map[string][]string{"STAT <" + id + ">": {"451 taken down"}}}})
+		e2eRun(t, t.TempDir(), []e2eProvider{e2eProv("a", srvA, false), e2eProv("b", missing(), true)}, files)
+	})
+}
