@@ -22,6 +22,9 @@ import (
 // GetConn dial past MaxConns. Each call must still pass the shared-conn token on.
 func TestCloseConnNilSafeAndDecrementsOnce(t *gotesting.T) {
 	testCfg()
+	if GCounter == nil {
+		GCounter = NewCounter(10)
+	}
 	prov := &Provider{Name: "p", MaxConns: 2, OpenConns: 1, mux: &loggedrwmutex.LoggedSyncRWMutex{Name: "p"}}
 	c := &ConnPool{provider: prov, openConns: 1, pool: make(chan *ConnItem, 2),
 		mux: &loggedrwmutex.LoggedSyncRWMutex{Name: "pool-p"}}
@@ -140,6 +143,7 @@ func TestConnectAccepts201Greeting(t *gotesting.T) {
 // deadline. A server that never answers CAPABILITIES held the lock forever.
 func TestCheckCapabilitiesTimesOutWithoutHoldingLock(t *gotesting.T) {
 	shortHandshake(t)
+	connHandshakeTimeout = 3 * time.Second // well above the lock check's 1 s: it ends the exchange, and with it a held lock
 	c := testPool(t, "")
 	c.openConns = 1
 	a, b := net.Pipe()
@@ -155,7 +159,7 @@ func TestCheckCapabilitiesTimesOutWithoutHoldingLock(t *gotesting.T) {
 	go func() { c.provider.mux.Lock(); c.provider.mux.Unlock(); close(locked) }()
 	select {
 	case <-locked:
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Second):
 		t.Fatal("provider.mux is held while waiting for the server")
 	}
 	select {
@@ -312,5 +316,178 @@ func TestConnectLimitsParallelDials(t *gotesting.T) {
 	}
 	if took := time.Since(start); took < 250*time.Millisecond {
 		t.Errorf("6 connects with 2 at a time took %v, want 3 rounds of ~100 ms", took)
+	}
+}
+
+// closedAddr returns an address that refuses connections.
+func closedAddr(t *gotesting.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().String()
+}
+
+// pipeItem returns an established conn of c; the caller counts it in openConns.
+func pipeItem(t *gotesting.T, c *ConnPool) *ConnItem {
+	a, b := net.Pipe()
+	t.Cleanup(func() { a.Close(); b.Close() })
+	return &ConnItem{c: c, conn: a, srvtp: textproto.NewConn(a)}
+}
+
+// An idle conn past DefaultConnExpire is closed and dialled anew. When that dial
+// failed, its error came back together with the next good conn from the pool:
+// callers dropped the conn and its slot was lost.
+func TestGetConnFailedRedialKeepsNextConn(t *gotesting.T) {
+	c := testPool(t, closedAddr(t))
+	c.provider.MaxConns, c.openConns, c.pool = 2, 2, make(chan *ConnItem, 2)
+	old, fresh := pipeItem(t, c), pipeItem(t, c)
+	old.parktime = time.Now().Add(-DefaultConnExpire - 5*time.Second)
+	fresh.parktime = time.Now()
+	c.pool <- old
+	c.pool <- fresh
+	if got, err := c.GetConn(); err != nil || got != fresh {
+		t.Fatalf("want the second conn and no error, got same=%v err=%v", got == fresh, err)
+	}
+	if open, _ := c.GetStats(); open != 1 {
+		t.Errorf("openConns: want 1, got %d", open)
+	}
+}
+
+// A caller waiting on a full pool only looked at parked conns: a slot freed by a
+// closed conn never woke it.
+func TestGetConnWaiterTakesFreedSlot(t *gotesting.T) {
+	c := testPool(t, serve(t, "200 ready\r\n"))
+	c.openConns = 1 // the only slot
+	held := pipeItem(t, c)
+	done := make(chan error, 1)
+	go func() {
+		ci, err := c.GetConn()
+		if err == nil {
+			ci.conn.Close()
+		}
+		done <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case err := <-done:
+		t.Fatalf("GetConn did not wait on a full pool: err=%v", err)
+	default:
+	}
+	c.CloseConn(held, nil)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("GetConn after a slot was freed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("GetConn still waits although a slot is free")
+	}
+}
+
+// GetConn giving up takes the provider out of the session, but only when none of
+// its connections is up: one worker's failed dials stopped all the others. A
+// refused greeting or login counts like a failed dial: every item paid the
+// retries again.
+func TestGetConnGiveUpMarksDown(t *gotesting.T) {
+	refused := closedAddr(t)
+	login := func(user, pass string) string { // a server with these answers to AUTHINFO
+		return serveScript(t, func(line string, w net.Conn) {
+			if strings.HasPrefix(line, "AUTHINFO USER") {
+				io.WriteString(w, user+"\r\n")
+			} else {
+				io.WriteString(w, pass+"\r\n")
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name        string
+		addr        string
+		established int
+		down        bool
+	}{
+		{"dial refused", refused, 0, true},
+		{"dial refused, other conn up", refused, 1, false},
+		{"password rejected", login("381 more", "481 rejected"), 0, true},
+		{"user rejected", login("502 no access", ""), 0, true},
+		{"greeting refused", serve(t, "502 no access\r\n"), 0, true},
+		{"password rejected, other conn up", login("381 more", "481 rejected"), 1, false},
+	} {
+		c := testPool(t, tc.addr)
+		c.s, c.wants_auth = &SESSION{}, true
+		c.provider.MaxConns, c.provider.MaxConnErrors = 2, 1
+		c.openConns, c.provider.OpenConns = tc.established, tc.established
+		t.Run(tc.name, func(t *gotesting.T) {
+			t.Parallel() // each sleeps DefaultConnectErrSleep
+			if _, err := c.GetConn(); err == nil {
+				t.Fatal("GetConn: want an error")
+			}
+			if got := c.provider.isDown(); got != tc.down {
+				t.Errorf("isDown=%v, want %v", got, tc.down)
+			}
+		})
+	}
+}
+
+// The proxy paid GetConn's dial retries again for every request while a provider
+// was unreachable or rejected the login. It now pauses dialing, but still uses
+// parked conns and dials again once a dial worked.
+func TestProxyPausesDialingAfterGiveUp(t *gotesting.T) {
+	rejects := serveScript(t, func(_ string, w net.Conn) { io.WriteString(w, "481 rejected\r\n") })
+	var c *ConnPool
+	for _, addr := range []string{rejects, closedAddr(t)} {
+		c = testPool(t, addr)
+		c.s, c.wants_auth = &SESSION{proxy: true}, addr == rejects
+		c.provider.MaxConnErrors = 1
+		if _, err := c.GetConn(); err == nil {
+			t.Fatal("GetConn: want an error")
+		}
+		start := time.Now()
+		_, err := c.GetConn()
+		if took := time.Since(start); err == nil || took > time.Second {
+			t.Fatalf("second GetConn: took %v, err=%v; want an error at once", took, err)
+		}
+		if c.provider.isDown() {
+			t.Error("a proxy provider was marked down")
+		}
+	}
+
+	parked := pipeItem(t, c)
+	c.openConns = 1
+	c.ParkConn(0, parked, "test")
+	if got, err := c.GetConn(); err != nil || got != parked {
+		t.Fatalf("a parked conn during the pause: got it=%v err=%v", got == parked, err)
+	}
+	c.CloseConn(parked, nil)
+
+	c.rserver = serve(t, "200 ready\r\n")
+	ci, err := c.NewConn() // a dial that was under way
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.CloseConn(ci, nil)
+	c.rserver = serve(t, "200 ready\r\n")
+	if ci, err = c.GetConn(); err != nil {
+		t.Fatalf("GetConn after a dial worked: %v", err)
+	}
+	c.CloseConn(ci, nil)
+}
+
+// /api/stats reports TOTAL_NewConns - TOTAL_DisConns as open_connections, but closed
+// conns were counted only with -debugconnpool.
+func TestClosedConnsAreCounted(t *gotesting.T) {
+	c := testPool(t, serve(t, "200 ready\r\n"))
+	opened, closed := GCounter.GetValue("TOTAL_NewConns"), GCounter.GetValue("TOTAL_DisConns")
+	ci, err := c.GetConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.CloseConn(ci, nil)
+	c.CloseConn(ci, nil) // a second close counts nothing
+	opened, closed = GCounter.GetValue("TOTAL_NewConns")-opened, GCounter.GetValue("TOTAL_DisConns")-closed
+	if opened != 1 || closed != 1 {
+		t.Errorf("one conn opened and closed: counted %d opened, %d closed", opened, closed)
 	}
 }

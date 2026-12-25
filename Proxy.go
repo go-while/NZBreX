@@ -135,9 +135,12 @@ func serveNNTP(ln net.Listener) {
 		backoff = 0
 		if n := proxyPreAuthConns.Add(1); n > proxyMaxPreAuth {
 			proxyPreAuthConns.Add(-1)
-			conn.SetWriteDeadline(time.Now().Add(time.Second))
-			io.WriteString(conn, "400 Too many connections, try again later\r\n")
-			conn.Close()
+			// not in this loop: on TLS the write does the handshake and waits for the client
+			go func() {
+				conn.SetDeadline(time.Now().Add(time.Second))
+				io.WriteString(conn, "400 Too many connections, try again later\r\n")
+				conn.Close()
+			}()
 			continue
 		}
 		go handleConnection(conn) // decrements proxyPreAuthConns at login or close
@@ -286,6 +289,11 @@ func upstreamBlock(provider *Provider, connitem *ConnItem, okCode int, format st
 	}
 	if code != okCode {
 		connitem.srvtp.EndResponse(id)
+		if code < 400 {
+			// a block may follow that nobody reads ("202 Extensions supported:"): the conn is not usable
+			provider.ConnPool.CloseConn(connitem, nil)
+			return 503, "Unexpected reply from the provider", nil
+		}
 		provider.ConnPool.ParkConn(0, connitem, "proxy")
 		return code, msg, nil
 	}
@@ -319,6 +327,14 @@ func (ps *ProxySession) readerProviders() []*Provider {
 	return out
 }
 
+// unselectProvider lets the next command try every provider again. Not with a
+// group selected: its article numbers belong to the provider that answered GROUP.
+func (ps *ProxySession) unselectProvider() {
+	if ps.Group == "" {
+		ps.selectedProvider = nil
+	}
+}
+
 // selectGroup sends GROUP ps.Group on connitem. ok false: the conn was handled
 // (closed, or parked with the client answered). answered: the client got a reply.
 func (ps *ProxySession) selectGroup(provider *Provider, connitem *ConnItem) (ok, answered bool) {
@@ -343,6 +359,7 @@ func (ps *ProxySession) handleGroupCommand(args []string) {
 	}
 	groupName := args[0]
 	var group *GroupInfo
+	failed := false // a provider could not tell if it has the group
 	for _, provider := range ProxyParent.providerList {
 		if provider.NoDownload || !provider.Newsreader {
 			continue
@@ -350,16 +367,19 @@ func (ps *ProxySession) handleGroupCommand(args []string) {
 		connitem, err := provider.ConnPool.GetConn()
 		if err != nil {
 			dlog(always, "ERROR GetConn for provider %s: %v", provider.Name, err)
+			failed = true
 			continue
 		}
 		code, msg, _ := upstreamCmd(connitem, "GROUP %s", groupName)
 		if code == 0 {
 			provider.ConnPool.CloseConn(connitem, nil) // it used to be parked even when dead
+			failed = true
 			continue
 		}
 		provider.ConnPool.ParkConn(0, connitem, "proxy")
 		parts := strings.Fields(msg) // 211 count low high group_name
 		if code != 211 || len(parts) < 4 {
+			failed = failed || code != 411
 			continue
 		}
 		count, _ := strconv.Atoi(parts[0])
@@ -370,8 +390,12 @@ func (ps *ProxySession) handleGroupCommand(args []string) {
 		break
 	}
 	if group == nil {
-		ps.selectedProvider = nil
-		ps.reply("411 No such newsgroup")
+		ps.unselectProvider()
+		if failed {
+			ps.reply("503 No provider available")
+		} else {
+			ps.reply("411 No such newsgroup")
+		}
 		return
 	}
 	ps.Group = group.Name
@@ -415,7 +439,7 @@ func (ps *ProxySession) handleListCommand(args []string) {
 		}
 		return
 	}
-	ps.selectedProvider = nil
+	ps.unselectProvider()
 	ps.reply("503 No providers available for LIST command")
 }
 
@@ -482,7 +506,6 @@ func (ps *ProxySession) handleXOverCommand(args []string, isXOVER bool) {
 		}
 		return
 	}
-	ps.selectedProvider = nil
 	ps.reply("503 No providers have the selected group")
 }
 
@@ -548,7 +571,7 @@ func (ps *ProxySession) handleXHdrCommand(args []string, isXHDR bool) {
 		}
 		return
 	}
-	ps.selectedProvider = nil
+	ps.unselectProvider()
 	ps.reply("503 No providers have the selected group or article")
 }
 
@@ -612,6 +635,5 @@ func (ps *ProxySession) handleNextOrLastCommand(isNext bool) {
 		ps.reply("%d %s", code, msg) // 421 no next, 422 no previous, ...
 		return
 	}
-	ps.selectedProvider = nil
 	ps.reply("503 No providers have the selected group")
 }

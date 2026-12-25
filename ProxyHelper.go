@@ -238,6 +238,6 @@ func isValidMessageID(ps *ProxySession, messageID string) (isvalid bool, num int
 		// If it's a number, we consider it valid
 		return
 	}
-	log.Printf(" %s | Invalid message ID: %s", ps.Username, messageID)
+	log.Printf(" %s | Invalid message ID: %s", ps.Username, logQuote(messageID))
 	return
 }

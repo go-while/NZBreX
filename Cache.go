@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"fmt"
 	"log"
+	"net"
+	"net/textproto"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,13 +14,20 @@ import (
 	"github.com/go-while/NZBreX/yenc" // fork of chrisfarms with little mods
 )
 
+// cacheWrite is an article on its way to the cache writer. It has its own reference
+// to the lines: a finished upload drops the item's, possibly before the write.
+type cacheWrite struct {
+	item    *segmentChanItem
+	article []string
+}
+
 type Cache struct {
 	//mux               sync.RWMutex // wrote a mutex-less cache without race conditions!
 	cachedir          string
 	checkOnly         bool
 	crw               int
 	cache_reader_chan chan *segmentChanItem
-	cache_writer_chan chan *segmentChanItem
+	cache_writer_chan chan *cacheWrite
 	yenc_writer_chan  chan *yenc_item
 	cache_check_chan  chan *segmentChanItem
 	maxartsize        int
@@ -45,7 +54,7 @@ func NewCache(cachedir string, crw int, checkOnly bool, maxartsize int, yenc_wri
 	}
 	c.cache_check_chan = make(chan *segmentChanItem, c.crw)
 	c.cache_reader_chan = make(chan *segmentChanItem, c.crw)
-	c.cache_writer_chan = make(chan *segmentChanItem, c.crw)
+	c.cache_writer_chan = make(chan *cacheWrite, c.crw)
 	c.yenc_writer_chan = make(chan *yenc_item, c.crw)
 
 	for i := 1; i <= c.crw; i++ {
@@ -65,7 +74,11 @@ func (c *Cache) Add2Cache(item *segmentChanItem) {
 	if !cacheON {
 		return
 	}
-	c.cache_writer_chan <- item
+	item.mux.RLock()
+	w := &cacheWrite{item: item, article: item.article}
+	item.mux.RUnlock()
+	GCounter.Incr("cacheQueueCnt") // before the send, see WriteYenc: the divider waits until all are written
+	c.cache_writer_chan <- w
 } // end func c.Add2Cache
 
 func (c *Cache) MkSubDir(nzbhashname string) (exists bool) {
@@ -113,6 +126,12 @@ func (c *Cache) ReadCache(item *segmentChanItem) (n int) {
 	return
 } // end func c.ReadCache
 
+// cachedArticle reports whether the .art file is there and not empty: older versions could leave an empty one.
+func cachedArticle(filename string) bool {
+	info, err := os.Stat(filename)
+	return err == nil && info.Size() > 0
+}
+
 func (c *Cache) GoCacheChecker(cid int) {
 	for {
 		item := <-c.cache_check_chan
@@ -121,16 +140,26 @@ func (c *Cache) GoCacheChecker(cid int) {
 			return
 		}
 		filename := filepath.Join(c.cachedir, *item.nzbhashname, item.hashedId+".art")
-		exists := FileExists(filename)
+		exists := cachedArticle(filename)
 		dlog(c.debug, "GoCacheChecker exists=%t seg.Id='%s' hashedId='%s'", exists, item.segment.ID, item.hashedId)
 		if exists {
+			decoded := cfg.opt.YencWrite && c.hasYenc(item)
 			item.mux.Lock()
 			item.flagCache = true
+			if decoded {
+				item.flagisYenc = true
+			}
 			item.mux.Unlock()
 		}
 		item.checkChan <- exists // notify
 	}
 } // end func c.GoCacheChecker
+
+// hasYenc reports whether an earlier run wrote the yEnc part of the item, or merged its file.
+func (c *Cache) hasYenc(item *segmentChanItem) bool {
+	_, _, _, part, _ := c.GetYenc(item)
+	return FileExists(part) || cfg.opt.YencMerge && FileExists(strings.TrimSuffix(part, filepath.Ext(part)))
+}
 
 func (c *Cache) GoCacheReader(cid int) {
 	//var read_bytes uint64
@@ -150,14 +179,16 @@ func (c *Cache) GoCacheReader(cid int) {
 func (c *Cache) GoCacheWriter(cid int) {
 	var wrote_bytes uint64
 	for {
-		item := <-c.cache_writer_chan
-		if item == nil {
+		w := <-c.cache_writer_chan
+		if w == nil {
 			c.cache_writer_chan <- nil
 			return
 		}
-		n := c.CacheWriter(item)
+		n := c.CacheWriter(w.item, w.article)
 		wrote_bytes += uint64(n)
-		afterCacheWrite(item) // gives the mem slot back if the worker left that to us
+		afterCacheWrite(w.item) // gives the mem slot back if the worker left that to us
+		GCounter.Decr("cacheQueueCnt")
+		w.item.s.wakeDivider()
 	}
 } // end func c.GoCacheWriter
 
@@ -186,30 +217,55 @@ func (c *Cache) CacheReader(item *segmentChanItem) (read_bytes int) {
 	}
 	item.mux.Unlock()
 	filename := filepath.Join(c.cachedir, *item.nzbhashname, item.hashedId+".art")
+	var article []string
 	if fileobj, err := os.ReadFile(filename); err != nil {
 		// read from diskcache failed
 		dlog(c.debug, "CacheReader 404 os.ReadFile err='%v'", err)
 	} else {
-		read_bytes = len(fileobj)
 		// TODO: store as wireformat \r\n needs changes as sendDotLines won't work
-		if read_bytes > 0 {
-			// parses the byte object from file to []string
-			item.mux.Lock()
-			item.article = strings.Split(string(fileobj)[:len(fileobj)-1], "\n")
-			item.flagCache = true
-			if item.flaginDL {
-				item.flaginDL = false
-			}
-			item.mux.Unlock()
+		// parses the byte object from file to []string
+		article = strings.Split(strings.TrimSuffix(string(fileobj), LF), LF)
+		if c.checkArticle(item, article) {
+			read_bytes = len(fileobj)
+		} else {
+			article = nil
+			err := os.Remove(filename)
+			dlog(always, "WARN CacheReader: removed the damaged article seg.Id='%s' f='%s' err='%v'", item.segment.ID, filename, err)
 		}
 	} // end os.ReadFile
+	item.mux.Lock()
+	item.article = article // checkArticle left its own copy there
+	item.flagCache = read_bytes > 0
+	if item.flagCache {
+		item.flaginDL = false
+	}
+	item.mux.Unlock()
 	return
 } // end func c.CacheReader
 
-func (c *Cache) CacheWriter(item *segmentChanItem) (wrote_bytes int) {
+// cachePool stands for the connection when readDotLines reads an article from the cache.
+var cachePool = &ConnPool{provider: &Provider{Name: "cache"}}
+
+// checkArticle passes a cached article through readDotLines: the checks of a downloaded
+// one, and with -yencout its part is written. The caller keeps flaginDL set meanwhile.
+func (c *Cache) checkArticle(item *segmentChanItem, article []string) bool {
+	var wire strings.Builder
+	for _, line := range article {
+		if strings.HasPrefix(line, DOT) {
+			wire.WriteString(DOT)
+		}
+		wire.WriteString(line + CRLF)
+	}
+	wire.WriteString(DOT + CRLF)
+	srvtp := &textproto.Conn{Reader: textproto.Reader{R: bufio.NewReader(strings.NewReader(wire.String()))}}
+	code, _, _, err := readDotLines(&ConnItem{c: cachePool, conn: struct{ net.Conn }{}, srvtp: srvtp}, item, cmdARTICLE)
+	return err == nil && code != 99932
+} // end func c.checkArticle
+
+func (c *Cache) CacheWriter(item *segmentChanItem, article []string) (wrote_bytes int) {
 	start := time.Now()
 	item.mux.Lock()
-	if len(item.article) == 0 {
+	if len(article) == 0 {
 		dlog(always, "ERROR CacheWriter: item.article is empty seg.Id='%s'", item.segment.ID)
 		item.mux.Unlock()
 		return 0
@@ -225,7 +281,7 @@ func (c *Cache) CacheWriter(item *segmentChanItem) (wrote_bytes int) {
 	if !DirExists(cachedir) && !Mkdir(cachedir) {
 		dlog(always, "ERROR CacheWriter Mkdir failed dir='%s'", cachedir)
 		return 0
-	} else if FileExists(filename) {
+	} else if cachedArticle(filename) {
 		item.mux.Lock()
 		item.flagCache = true
 		item.mux.Unlock()
@@ -233,20 +289,20 @@ func (c *Cache) CacheWriter(item *segmentChanItem) (wrote_bytes int) {
 	}
 
 	filename_tmp := filename + ".tmp"
-	file, err := os.OpenFile(filename_tmp, os.O_CREATE|os.O_WRONLY, 0644)
+	file, err := os.OpenFile(filename_tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 	if err != nil {
 		dlog(always, "ERROR CacheWriter OpenFile err='%v'", err)
 		return 0
 	}
 	defer func() {
-		cerr := file.Close()
-		if cerr != nil {
-			dlog(always, "ERROR CacheWriter file.Close err='%v'", cerr)
+		if wrote_bytes == 0 { // error return
+			file.Close()
+			os.Remove(filename_tmp)
 		}
 	}()
 
 	datawriter := bufio.NewWriterSize(file, DefaultCacheWriteBuffer)
-	for _, line := range item.article {
+	for _, line := range article {
 		if n, err := datawriter.WriteString(line + LF); err != nil {
 			dlog(always, "ERROR GoCacheWriter datawriter.Write err='%v'", err)
 			return 0
@@ -260,7 +316,14 @@ func (c *Cache) CacheWriter(item *segmentChanItem) (wrote_bytes int) {
 		return 0
 	}
 
-	if err := os.Rename(filename_tmp, filename); err != nil {
+	// before the rename: Windows does not rename an open file
+	if err := file.Close(); err != nil {
+		dlog(always, "ERROR CacheWriter file.Close err='%v'", err)
+		return 0
+	}
+
+	// it exists: the NZB lists the article twice, and another writer was faster
+	if err := os.Rename(filename_tmp, filename); err != nil && !FileExists(filename) {
 		dlog(always, "ERROR GoCacheWriter move .tmp failed err='%v'", err)
 		return 0
 	}
@@ -285,13 +348,10 @@ func (c *Cache) CacheWriter(item *segmentChanItem) (wrote_bytes int) {
 
 func (c *Cache) GetYenc(item *segmentChanItem) (filename string, filename_tmp string, yencdir string, fp string, fp_tmp string) {
 	//filename = fmt.Sprintf("%s.part.%d.yenc", filepath.Base(item.file.Filename), item.segment.Number)
-	base, ok := safeFileName(item.file.Filename)
-	if !ok {
-		base = SHA256str(item.file.Subject) // no usable name in the subject
-	}
-	filename = fmt.Sprintf("%s.%0"+item.s.D+"d", base, item.segment.Number)
-	filename_tmp = filename + ".tmp"
-	yencdir = filepath.Join(c.cachedir, *item.nzbhashname, "yenc")
+	filename = fmt.Sprintf("%s.%0"+item.s.D+"d", yencBaseName(item.file), item.segment.Number)
+	// a part posted twice may be written by two writers at once: each needs its own .tmp
+	filename_tmp = fmt.Sprintf("%s.%.8s.tmp", filename, item.hashedId)
+	yencdir = filepath.Join(c.cachedir, item.s.yencHashedname, "yenc")
 	fp = filepath.Join(yencdir, filename)
 	fp_tmp = filepath.Join(yencdir, filename_tmp)
 	return
@@ -317,13 +377,15 @@ func (c *Cache) WriteYenc(item *segmentChanItem, yPart *yenc.Part) {
 	item.flaginYenc = true
 	item.mux.Unlock()
 
+	// Before the send: YencWriter may Decr as soon as it has the item. Counted
+	// after it, a fast writer hit 0, the late Incr left the count at 1 and the
+	// divider waited for it until noProgressTimeout.
+	GCounter.Incr("yencQueueCnt")
+	GCounter.Incr("TOTAL_yencQueueCnt")
 wait:
 	for {
 		select {
 		case c.yenc_writer_chan <- &yenc_item{item: item, yPart: yPart}: // enqueue
-			// Increment counter AFTER successful enqueue
-			GCounter.Incr("yencQueueCnt")
-			GCounter.Incr("TOTAL_yencQueueCnt")
 			break wait
 		default:
 			// chan full
@@ -360,12 +422,13 @@ func (c *Cache) YencWriter(yitem *yenc_item) (wrote_bytes int) {
 	}
 
 	dlog(always, "DEBUG: Writing yenc part: '%s'", fp_tmp)
-	file, err := os.OpenFile(fp_tmp, os.O_CREATE|os.O_WRONLY, 0644)
+	file, err := os.OpenFile(fp_tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 	if err != nil {
 		dlog(always, "ERROR YencWriter OpenFile failed fp_tmp='%s' err='%v'", fp_tmp, err)
 		c.resetYencFlagsOnErr(yitem.item)
 		return 0
 	}
+	defer file.Close() // for the error returns
 
 	datawriter := bufio.NewWriterSize(file, DefaultYencWriteBuffer)
 	if n, err := datawriter.Write(yitem.yPart.Body); err != nil {
@@ -382,14 +445,15 @@ func (c *Cache) YencWriter(yitem *yenc_item) (wrote_bytes int) {
 		return 0
 	}
 
-	if err := os.Rename(fp_tmp, fp); err != nil {
-		dlog(always, "ERROR YencWriter move .tmp failed err='%v'", err)
+	// before the rename: Windows does not rename an open file
+	if err := file.Close(); err != nil {
+		dlog(always, "ERROR YencWriter file.Close err='%v'", err)
 		c.resetYencFlagsOnErr(yitem.item)
 		return 0
 	}
 
-	if err := file.Close(); err != nil {
-		dlog(always, "ERROR YencWriter file.Close err='%v'", err)
+	if err := os.Rename(fp_tmp, fp); err != nil {
+		dlog(always, "ERROR YencWriter move .tmp failed err='%v'", err)
 		c.resetYencFlagsOnErr(yitem.item)
 		return 0
 	}

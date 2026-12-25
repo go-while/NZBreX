@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"log"
 	"path/filepath"
@@ -53,6 +54,7 @@ type SESSION struct {
 	sessId         uint64          // session ID
 	nzbName        string          // test.nzb
 	nzbHashedname  string          // the hashed name of the full filename with .extension
+	yencHashedname string          // folder of the yEnc parts and merged files: nzbHashedname and a hash of the articles
 	nzbPath        string          // /path/to/nzbDir/test.nzb(.gz)
 	nzbFile        *nzbparser.Nzb  // the parsed NZB file structure
 	nzbSize        int64           // the byte size of all the files in the nzb. will be > 0 if nzbFile is loaded or has been loaded before
@@ -91,6 +93,14 @@ type SESSION struct {
 	segcheckdone          bool              // segcheckdone is set to true when the segment check is done
 	proxy                 bool              // flag to signal proxy is used in LaunchSession
 	bootedWorkers         int               // counts how many workers have been booted
+	// unfinished says why GoWorkDivider quit with work left: "stopped" (stop() was called), or it
+	// gave up: "noworkers", "checkersGone", "noProgress", "forceQuit". "providerDown": it settled
+	// every article, but without some provider group, whose accounts all went down. "errors": the
+	// tries for some articles all failed (see gaveUp). "notCached": with -dlall or -dlmissing, some
+	// could not be written to the cache. Empty: every article is settled, which includes those that
+	// no provider has or takes.
+	// Written by the divider only, read after waitDividerDone.Wait().
+	unfinished string
 } // end type SESSION struct
 
 func (p *PROCESSOR) NewProcessor() error {
@@ -230,7 +240,8 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 			// make() panic or allocate gigabytes
 			segmentList := make([]*segmentChanItem, 0, nzbfile.Segments)
 			// loop through all file tags within the NZB file
-			for _, file := range nzbfile.Files {
+			yencNames := make(map[string]bool, len(nzbfile.Files))
+			for i, file := range nzbfile.Files {
 				if cfg.opt.Debug {
 					fmt.Printf(">> nzbfile file='%#v'\n\n", file)
 				}
@@ -248,12 +259,20 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 					}
 					dlog(always, "NewsGroups: %v", s.nzbGroups)
 				}
+				// files with the same name would share their yEnc parts and the merged file
+				for yencNames[yencBaseName(&file)] {
+					file.Filename = fmt.Sprintf("%d-%s", i+1, yencBaseName(&file))
+				}
+				yencNames[yencBaseName(&file)] = true
 				// filling s.segmentList
 				for _, segment := range file.Segments {
 					dlog(cfg.opt.BUG, "append nzb to segmentList: Id='%s' file='%s'", segment.ID, file.Filename)
 					// If you add more fields to the 'segmentChanItem' struct, the compiler will catch missing initializations here and crash on compilation.
 					// mux := new(sync.RWMutex)
 					segmux := &loggedrwmutex.LoggedSyncRWMutex{Name: "segment-" + segment.ID} // use a logged sync mutex to log locking and unlocking
+					// the size is what the NZB claims: it becomes a buffer size (getYencBuf),
+					// so keep it in the range an article can have
+					segment.Bytes = min(max(segment.Bytes, 0), cfg.opt.MaxArtSize)
 					// create a new segmentChanItem for each segment
 					item := &segmentChanItem{
 						segmux, s, &segment, &file, // sync.RWMutex, *SESSION, *nzbparser.Segment, *nzbparser.File
@@ -270,8 +289,9 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 						make(map[int]bool, len(s.providerList)),
 						make(map[int]bool, len(s.providerList)),
 						make(map[int]bool, len(s.providerList)),
+						nil, nil, false, // downFails, upFails (made with the first failure), checkFailed
 						[]string{}, []string{}, []string{}, // []string fields
-						false, false, false, false, false, false, false, false, false, false, // bool fields
+						false, false, false, false, false, false, false, false, false, false, false, // bool fields
 						0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0} // int fields
 					// "<id>" on the wire. The id goes into NNTP command lines as is, so it
 					// must be a valid message-id: anything else is skipped, not sent.
@@ -284,6 +304,15 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 					segmentList = append(segmentList, item)
 				}
 			}
+			if len(segmentList) == 0 {
+				return fmt.Errorf("error LaunchSession: no valid segment in NZB '%s'", s.nzbPath)
+			}
+			// another NZB with the same file name must not find the yEnc parts of this one
+			articles := sha256.New()
+			for _, item := range segmentList {
+				fmt.Fprintln(articles, item.file.Filename, item.segment.Number, item.segment.ID)
+			}
+			s.yencHashedname = fmt.Sprintf("%s-%x", s.nzbHashedname, articles.Sum(nil)[:8])
 			s.mux.Lock()
 			s.segmentList = segmentList
 			s.mux.Unlock()
@@ -305,6 +334,9 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 	if err := cfg.loadProviderList(s, &workerWGconnReady); err != nil {
 		dlog(always, "ERROR unable to load providerfile '%s' err='%v'", cfg.opt.ProvFile, err)
 		return err
+	}
+	if !s.proxy && len(s.providerList) == 0 {
+		return fmt.Errorf("error LaunchSession: no usable provider in '%s': none is enabled with a Host and MaxConns", cfg.opt.ProvFile)
 	}
 	totalMaxConns := 0
 	for _, provider := range s.providerList {
@@ -392,7 +424,9 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 
 	result, runtime_info := s.Results(s.preparationStartTime)
 
-	s.YencMerge(&result)
+	if s.unfinished != "stopped" { // a stop should not wait for the merge: the next run does it
+		s.YencMerge(&result)
+	}
 
 	result = runtime_info + "\n> ###" + result + "\n\n> ###\n\n:end"
 
@@ -402,6 +436,20 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 	s.writeCsvFile()
 
 	s.clearSession() // goes to remove session if threshold is reached, otherwise park it which keeps some vars loaded
+	// "stopped" is no error here: the callers know when they stopped it
+	if s.unfinished == "providerDown" {
+		return fmt.Errorf("error LaunchSession: gave up (providerDown): provider group '%s' went down, articles were not checked or not refreshed there", s.downGroup())
+	}
+	if s.unfinished == "errors" {
+		return fmt.Errorf("error LaunchSession: gave up (errors): connection or server errors ended the work on some articles, the log lists them")
+	}
+	if s.unfinished == "notCached" {
+		return fmt.Errorf("error LaunchSession: gave up (notCached): some articles could not be written to the cache")
+	}
+	if s.unfinished != "" && s.unfinished != "stopped" {
+		return fmt.Errorf("error LaunchSession: gave up (%s): %d of %d articles were checked on every provider",
+			s.unfinished, s.progress.checked.Load(), s.progress.total.Load())
+	}
 	return
 } // end func LaunchSession
 

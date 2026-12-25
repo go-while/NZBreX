@@ -1,8 +1,13 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	tst "testing"
+
+	"github.com/go-while/go-loggedrwmutex"
 )
 
 func TestSafeFileName(t *tst.T) {
@@ -66,5 +71,53 @@ func TestLogQuote(t *tst.T) {
 		if got := logQuote(in); got != want || strings.ContainsAny(got, "\r\n\x1b") {
 			t.Errorf("logQuote(%q) = %s, want %s", in, got, want)
 		}
+	}
+}
+
+// The providers of a group share its queues: a differing NoDownload or NoUpload is
+// refused in either order (first false, then true used to pass).
+func TestGroupConflict(t *tst.T) {
+	for _, c := range []struct {
+		first, second *Provider
+		want          string
+	}{
+		{&Provider{}, &Provider{}, ""},
+		{&Provider{NoDownload: true, NoUpload: true}, &Provider{NoDownload: true, NoUpload: true}, ""},
+		{&Provider{NoDownload: true}, &Provider{}, "NoDownload"},
+		{&Provider{}, &Provider{NoDownload: true}, "NoDownload"},
+		{&Provider{NoUpload: true}, &Provider{}, "NoUpload"},
+		{&Provider{}, &Provider{NoUpload: true}, "NoUpload"},
+	} {
+		err := groupConflict(c.first, c.second)
+		if (err == nil) != (c.want == "") || (err != nil && !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("NoDownload %t,%t NoUpload %t,%t: err=%v, want %q",
+				c.first.NoDownload, c.second.NoDownload, c.first.NoUpload, c.second.NoUpload, err, c.want)
+		}
+	}
+}
+
+// An enabled provider without a Host gets no ConnPool: it used to be in the list and crash the workers.
+func TestLoadProviderListSkipsEmptyHost(t *tst.T) {
+	testCfg()
+	old := cfg.opt.ProvFile
+	defer func() { cfg.opt.ProvFile = old }()
+	cfg.opt.ProvFile = filepath.Join(t.TempDir(), "provider.json")
+	js := `[{"Enabled":true,"Name":"empty","Host":"","Port":119,"MaxConns":1},
+		{"Enabled":true,"Name":"b","Host":"127.0.0.1","Port":119,"MaxConns":1}]`
+	if err := os.WriteFile(cfg.opt.ProvFile, []byte(js), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &SESSION{mux: &loggedrwmutex.LoggedSyncRWMutex{Name: "TEST"}, stopChan: make(chan struct{})}
+	// the wait group is never released: the pools' goroutines stay parked in Wait and touch nothing
+	if err := cfg.loadProviderList(s, new(sync.WaitGroup)); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range s.providerList {
+		if p.ConnPool == nil {
+			t.Errorf("provider '%s' is in the list without a ConnPool", p.Name)
+		}
+	}
+	if n := len(s.providerList); n == 0 || s.providerList[n-1].Name != "b" {
+		t.Errorf("provider b is missing: %v", s.providerList)
 	}
 }

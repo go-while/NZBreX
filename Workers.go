@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -75,7 +76,7 @@ func (s *SESSION) GoBootWorkers(waitDivider *sync.WaitGroup, workerWGconnReady *
 				if err != nil {
 					dlog(always, "ERROR Boot Provider '%s' err='%v'", provider.Name, err)
 					// Release waitWorker and waitPool counters for all workers that won't be started
-					s.checkersExit(provider, provider.MaxConns) // their check routines never start
+					s.workersFailed(provider, provider.MaxConns, err)
 					for i := 0; i < provider.MaxConns; i++ {
 						waitWorker.Done() // 3 times per worker
 						waitWorker.Done()
@@ -86,7 +87,15 @@ func (s *SESSION) GoBootWorkers(waitDivider *sync.WaitGroup, workerWGconnReady *
 				}
 				// check of capabilities
 				dlog(cfg.opt.Debug, "GoBootWorkers: check capabilities for provider '%s' connitem='%#v'", provider.Name, connitem)
-				if err := checkCapabilities(provider, connitem); err != nil {
+				err = checkCapabilities(provider, connitem)
+				if err != nil {
+					// one broken exchange must not cost the provider its uploads: once more on a new conn
+					dlog(always, "WARN Provider '%s' check capabilities failed, retry: %v", provider.Name, err)
+					if connitem, cerr := provider.ConnPool.GetConn(); cerr == nil {
+						err = checkCapabilities(provider, connitem)
+					}
+				}
+				if err != nil {
 					dlog(always, "WARN Provider '%s' force NoUpload=true err=\"%v\" ", provider.Name, err)
 					provider.NoUpload = true
 				}
@@ -179,9 +188,36 @@ func (g *checkerGroup) exit(n int) {
 	}
 }
 
+// otherChecker reports whether another account of the provider's group is up and checking.
+func (s *SESSION) otherChecker(provider *Provider) bool {
+	return slices.ContainsFunc(s.providerList, func(p *Provider) bool {
+		return p != provider && p.Group == provider.Group && !p.isDown() && p.checking.Load() > 0
+	})
+}
+
+// downGroup returns the first provider group whose accounts are all down, or "".
+func (s *SESSION) downGroup() string {
+	for _, p := range s.providerList {
+		if !slices.ContainsFunc(s.providerList, func(o *Provider) bool { return o.Group == p.Group && !o.isDown() }) {
+			return p.Group
+		}
+	}
+	return ""
+}
+
 // checkersExit is checkerGroup.exit for a provider's group. The map is read-only once published.
 func (s *SESSION) checkersExit(provider *Provider, n int) {
 	s.checkers[provider.Group].exit(n)
+}
+
+// workersFailed notes that n workers of provider, and so their check routines, never start.
+// Without any worker the account is down: GetConn does not mark each failure (the server closed
+// the conn without a greeting), and the divider would queue articles for the account for ever.
+func (s *SESSION) workersFailed(provider *Provider, n int, err error) {
+	s.checkersExit(provider, n)
+	if provider.noWorker.Add(int64(n)) >= int64(provider.MaxConns) && !s.stopped() {
+		provider.markDown(err)
+	}
 }
 
 // allCheckersGone reports whether every check routine of every group has exited:
@@ -300,7 +336,7 @@ func (s *SESSION) GoWorker(wid int, provider *Provider, waitWorker *sync.WaitGro
 			waitWorker.Done()
 			// release this GoWorker from the pool
 			waitPool.Done()
-			s.checkersExit(provider, 1) // its check routine never starts
+			s.workersFailed(provider, 1, err)
 			dlog(always, "ERROR GoWorker (%d) failed to get shared conn for '%s' err='%v' close worker", wid, provider.Name, err)
 			return
 		}
@@ -316,6 +352,8 @@ func (s *SESSION) GoWorker(wid int, provider *Provider, waitWorker *sync.WaitGro
 		defer waitWorker.Done()
 		defer thisWorkerWG.Done()
 		defer s.checkersExit(provider, 1)
+		provider.checking.Add(1)
+		defer provider.checking.Add(-1)
 		timeOut := time.Now().Add(15 * time.Second)
 		lastGood := time.Now()
 		tick := time.NewTicker(3 * time.Second) // was a goroutine per routine that never stopped
@@ -323,6 +361,11 @@ func (s *SESSION) GoWorker(wid int, provider *Provider, waitWorker *sync.WaitGro
 		toChan := tick.C
 	forGoCheckRoutine:
 		for {
+			if provider.isDown() && s.otherChecker(provider) {
+				// The channel belongs to the whole group: draining it here would fail the
+				// items for the group's other accounts too. Leave them to the one that is up.
+				break forGoCheckRoutine
+			}
 			select {
 			case <-toChan:
 				if time.Now().After(timeOut) {
@@ -440,6 +483,11 @@ func (s *SESSION) GoWorker(wid int, provider *Provider, waitWorker *sync.WaitGro
 				errStr := ""
 				StartDowns := time.Now()
 				code, err := s.GoDownsRoutine(wid, provider, item, sharedCC)
+				if err != nil {
+					// the slot first: once flagged, the divider may queue the item again at any time
+					memlim.MemReturn("MemRetOnERR", item)
+					s.flagDownFailed(item, provider)
+				}
 				item.PrintItemFlags(cfg.opt.DebugFlags, true, fmt.Sprintf("post-GoDownsRoutine: code=%d", code))
 				processed++
 				s.workDone.Add(1)
@@ -448,10 +496,12 @@ func (s *SESSION) GoWorker(wid int, provider *Provider, waitWorker *sync.WaitGro
 				if err != nil || (code != 220 && code != 920) {
 					if code != 430 {
 						// 430 is a normal error code for GoDownsRoutine, so we don't log it as an error
-						errStr = fmt.Sprintf("ERROR in GoDownsRoutine code='%d' err='%v'. no retry", code, err)
-						dlog(always, "%s", errStr)
+						errStr = fmt.Sprintf("ERROR in GoDownsRoutine code='%d' err='%v'", code, err)
+						dlog(!provider.isDown() || cfg.opt.DebugDR, "%s", errStr)
 					}
-					memlim.MemReturn("MemRetOnERR: "+errStr, item) // memfree GoDownsRoutine on error
+					if err == nil {
+						memlim.MemReturn("MemRetOnERR: "+errStr, item) // memfree GoDownsRoutine on error
+					}
 					continue forGoDownsRoutine
 				}
 				var speedInKBytes float64
@@ -533,7 +583,7 @@ func (s *SESSION) GoWorker(wid int, provider *Provider, waitWorker *sync.WaitGro
 				s.wakeDivider()
 				DecreaseUPQueueCnt()
 				if err != nil || code == 0 {
-					errStr := fmt.Sprintf("ERROR in GoReupsRoutine code='%d' err='%v' no retry", code, err)
+					errStr := fmt.Sprintf("ERROR in GoReupsRoutine code='%d' err='%v'", code, err)
 					dlog(!provider.isDown() || cfg.opt.DebugUR, "%s", errStr)
 					// Keep the mem slot: the item was flagged and is either re-pushed (retry, another
 					// group) or retired by the divider (retireNoUploadTarget returns the slot).
@@ -545,6 +595,12 @@ func (s *SESSION) GoWorker(wid int, provider *Provider, waitWorker *sync.WaitGro
 				speedInKBytes := (float64(item.size) / 1024) / float64(time.Since(StartReUps).Seconds())
 				dlog(cfg.opt.DebugWorker && cfg.opt.BUG, "ReupsRoutine: finished item (wid=%d) seg.Id='%s' @ '%s' took='%v' speedInKBytes=%.2f", wid, item.segment.ID, provider.Name, time.Since(StartReUps), speedInKBytes)
 
+				item.mux.RLock()
+				kept := len(item.article) > 0 // refused here, but another group or a retry still needs it
+				item.mux.RUnlock()
+				if kept {
+					continue forGoReupsRoutine // the mem slot stays with the article, as on an error above
+				}
 				memlim.MemReturn("UR", item) // memfree GoReupsRoutine on success
 				// back to top
 			} // end select
@@ -620,6 +676,7 @@ func (s *SESSION) markCheckFailed(item *segmentChanItem, provider *Provider) {
 		item.errorOn[id] = true
 		item.ignoreDlOn[id] = true
 	}
+	item.checkFailed = true
 	item.mux.Unlock()
 	// a down provider was logged once by markDown
 	dlog(!provider.isDown() || cfg.opt.DebugCR, "WARN check seg.Id='%s' failed on group '%s', marked as error there", item.segment.ID, provider.Group)
@@ -642,8 +699,43 @@ func matchThisDL(item *segmentChanItem) bool {
 	return (!item.flaginDL && !item.flagisDL && !item.flaginUP && !item.flagisUP && !item.flaginDLMEM)
 } // end func matchThisDL
 
-// maxItemFails: after this many errors an upload target is given up for the item.
+// maxItemFails: after this many failed uploads to a provider, or failed downloads from a
+// provider group, that one is given up for the item.
 const maxItemFails = 3
+
+// countUpFail counts a failed upload to a provider and returns how many there were.
+// Not item.fails: that also counts checks, downloads and other providers. Caller holds item.mux.
+func (item *segmentChanItem) countUpFail(providerId int) int {
+	if item.upFails == nil {
+		item.upFails = make(map[int]int)
+	}
+	item.upFails[providerId]++
+	return item.upFails[providerId]
+}
+
+// gaveUp reports whether the work on the item ended with errors, not with an answer about the
+// article: a check, all uploads to a provider or all downloads from the last source failed.
+// An upload to any provider settles the item.
+func (item *segmentChanItem) gaveUp() bool {
+	item.mux.RLock()
+	defer item.mux.RUnlock()
+	if item.flagisUP {
+		return false
+	}
+	for _, n := range item.upFails {
+		if n >= maxItemFails {
+			return true
+		}
+	}
+	if !item.flagisDL && !item.flagCache {
+		for _, n := range item.downFails {
+			if n >= maxItemFails {
+				return true
+			}
+		}
+	}
+	return item.checkFailed
+}
 
 func (item *segmentChanItem) FlagError(providerId int) {
 	log.Printf("FlagError called for providerId=%d on segment.ID='%s' waiting to lock item mutex", providerId, item.segment.ID)
@@ -652,26 +744,49 @@ func (item *segmentChanItem) FlagError(providerId int) {
 	//item.ignoreDlOn[providerId] = true
 	//item.ignoreUlOn[providerId] = true
 	//item.errorOn[providerId] = true
-	wasUP := item.flaginUP
 	if item.flaginUP {
-		if item.fails < maxItemFails-1 {
+		if n := item.countUpFail(providerId); n < maxItemFails {
 			// retry this provider in 5s (was .Second(), the 0-59 seconds field, and retryOn was never set: no delay)
 			item.retryIn = time.Now().Add(5 * time.Second).Unix()
 			item.retryOn[providerId] = true
+		} else {
+			// stop re-pushing it there: matchThisUP/pushUP don't look at upFails.
+			// With no other target the divider retires it (notarget).
+			item.errorOn[providerId] = true
+			dlog(always, "WARN upload of '%s' failed %d times, giving up on providerId=%d", item.segment.ID, n, providerId)
 		}
 		item.flaginUP = false
 	}
 
 	item.flaginDL = false
 	item.fails++
-	if wasUP && item.fails >= maxItemFails {
-		// stop re-pushing it there: matchThisUP/pushUP don't look at fails.
-		// With no other target the divider retires it (notarget).
-		item.errorOn[providerId] = true
-		dlog(always, "WARN upload of '%s' failed %d times, giving up on providerId=%d", item.segment.ID, item.fails, providerId)
+	dlog(always, "Flagged item error '%s' on providerId=%d", item.segment.ID, providerId)
+}
+
+// flagDownFailed takes an item whose download failed out of download. The source stays, so the
+// divider queues the item again, until it failed maxItemFails times in this provider group: then
+// the whole group is no source any more. An account that is down only takes itself out, at no
+// cost for the others of its group: their routines read the same channel.
+func (s *SESSION) flagDownFailed(item *segmentChanItem, provider *Provider) {
+	down := provider.isDown()
+	item.mux.Lock()
+	defer item.mux.Unlock()
+	if !down {
+		if item.downFails == nil {
+			item.downFails = make(map[string]int)
+		}
+		item.downFails[provider.Group]++
+		item.fails++
 	}
-	delete(item.availableOn, providerId)
-	dlog(always, "Flagged item error, will not retry '%s' on providerId=%d", item.segment.ID, providerId)
+	n := item.downFails[provider.Group]
+	for pid, prov := range s.providerList {
+		if prov == provider && down || prov.Group == provider.Group && n >= maxItemFails {
+			item.ignoreDlOn[pid] = true
+			delete(item.availableOn, pid)
+		}
+	}
+	item.flaginDL = false
+	dlog(!down, "WARN download of '%s' failed %d/%d times on group '%s'", item.segment.ID, n, maxItemFails, provider.Group)
 }
 
 func (item *segmentChanItem) FlagDLFailed(providerList []*Provider, providerGroup string) {
@@ -695,9 +810,14 @@ func (item *segmentChanItem) FlagDLFailed(providerList []*Provider, providerGrou
 // downloaded: not yet downloaded or cached, and for -dlmissing missing on
 // some provider. Without the flags only uploads cause downloads. Caller
 // holds item.mux.
+// With -yencout a cached article is wanted too, if its part is not there: it is
+// read from the cache, once (that sets size), and decoded.
 func wantDownload(item *segmentChanItem) bool {
-	if item.flagisDL || item.flagCache || item.flaginDL {
+	if item.flagisDL || item.flaginDL {
 		return false
+	}
+	if item.flagCache {
+		return cfg.opt.YencWrite && !cfg.opt.CheckOnly && !item.flagisYenc && item.size == 0
 	}
 	switch {
 	case cfg.opt.DlAll:
@@ -740,7 +860,7 @@ func (s *SESSION) hasUploadTarget(item *segmentChanItem) bool {
 } // end func hasUploadTarget
 
 // retireNoUploadTarget returns the mem slot of an item that will never be uploaded,
-// and drops its article when nothing else needs it (cache written or off, no yenc output).
+// and drops its article when nothing else needs it (cache written, failed or off).
 func (s *SESSION) retireNoUploadTarget(item *segmentChanItem) {
 	retireItem("DV:noUploadTarget", item)
 } // end func retireNoUploadTarget
@@ -748,8 +868,8 @@ func (s *SESSION) retireNoUploadTarget(item *segmentChanItem) {
 func retireItem(who string, item *segmentChanItem) {
 	item.mux.Lock()
 	locked := item.memlocked > 0
-	if locked && !cfg.opt.YencWrite && !item.flaginYenc && (!cacheON || item.flagCache) {
-		item.article = nil // free memory
+	if !cacheON || item.flagCache || item.cacheFailed {
+		item.article = nil // free memory, also if the slot went back earlier (the yenc writer has its own data)
 	}
 	item.mux.Unlock()
 	if locked {
@@ -771,7 +891,7 @@ func (s *SESSION) retireAfterDownload(item *segmentChanItem) {
 		item.mux.Unlock()
 		return // the upload returns the slot
 	}
-	now := !cacheON || item.flagCache
+	now := !cacheON || item.flagCache || item.cacheFailed
 	if !now {
 		item.retireWhenCached = true
 	}
@@ -784,10 +904,9 @@ func (s *SESSION) retireAfterDownload(item *segmentChanItem) {
 // afterCacheWrite is called by the cache writer after each item: see retireAfterDownload.
 func afterCacheWrite(item *segmentChanItem) {
 	item.mux.Lock()
-	retire := item.retireWhenCached && item.flagCache
-	if retire {
-		item.retireWhenCached = false
-	}
+	item.cacheFailed = !item.flagCache
+	retire := item.retireWhenCached
+	item.retireWhenCached = false
 	item.mux.Unlock()
 	if retire {
 		retireItem("CW:noUploadTarget", item)
@@ -912,6 +1031,21 @@ providerDl:
 		} // end select
 		//}
 	} // end for providerDl
+
+	if item.flagCache && len(item.article) == 0 {
+		// No source, but it is in the cache, and any group's download routine can read that.
+		// All groups have one running: each has checked this item.
+		IncreaseDLQueueCnt()
+		select {
+		case s.segmentChansDowns[s.providerList[0].Group] <- item:
+			item.flaginDL = true
+			item.pushedDL++
+			GCounter.Incr("TOTAL_dlQueueCnt")
+			return true, 0, nil
+		default:
+			DecreaseDLQueueCnt() // not queued
+		}
+	}
 	return false, 1, nil
 } // end func pushDL
 
@@ -1027,8 +1161,8 @@ type WrappedItem struct {
 const testing = false // set to true to test the worker loop
 // GoWorkDivider is the main worker loop that processes segments
 // noProgressTimeout ends a session whose counters (and finished attempts, workDone)
-// did not move for this long. Note: with UseNoDeadline conns have no read deadline,
-// so a routine blocked on a silent server still holds up waitWorker after this fires.
+// did not move for this long. Longer than connIdleTimeout, which ends a command on a
+// silent server: that failed attempt moves workDone.
 const noProgressTimeout = 3 * time.Minute
 
 func (s *SESSION) GoWorkDivider(waitDivider *sync.WaitGroup, waitDividerDone *sync.WaitGroup) {
@@ -1085,13 +1219,13 @@ forever:
 			// stop() before the work is done: a web job was stopped. The routines drop
 			// what is queued, the feeders stop, LaunchSession tears down as usual.
 			dlog(always, "GoWorkDivider: session %d stopped, quitting", s.sessId)
-			closeCase = "stopped"
+			closeCase, s.unfinished = "stopped", "stopped"
 			break forever
 		}
 
 		if deadWorkersDeadline <= 0 {
 			dlog(always, "GoWorkDivider: no booted workers for too long, exiting")
-			closeCase = "noworkers"
+			closeCase, s.unfinished = "noworkers", "noworkers"
 			break forever
 		}
 		s.mux.Lock()
@@ -1170,17 +1304,19 @@ forever:
 			}
 
 			//if len(item.availableOn) == 0 && len(item.missingOn) == providersCnt {
-			if s.IsSegmentStupid(item, false) { // check me bug? NoDownload-flag !
+			useCache := item.flagCache && (allowUp && s.hasUploadTarget(item) || wantDownload(item)) // needs no source
+			if !useCache && s.IsSegmentStupid(item, false) {                                         // check me bug? NoDownload-flag !
 				// segment is not available to download on any provider...
 				dead++
 				doContinue = true
+				// it was read from the cache, but no provider took it
+				retireDone = item.flagCache && item.memlocked > 0 && !item.flaginUP && !item.flaginDL
 			}
 
-			if len(item.missingOn) == 0 && s.onAllProviders(item) && !wantDownload(item) {
-				// on every provider: confirmed there, or uploaded there by us.
-				// (An upload sets uploadedTo, not availableOn, so this used to
-				// count uploaded items as "no upload target" and the run only
-				// ended through close case #8.)
+			if (item.flagisUP || len(item.missingOn) == 0 && s.onAllProviders(item)) && !wantDownload(item) {
+				// on every provider, or uploaded by us: once is enough, the article
+				// spreads from there. (An uploaded item that another provider lacks was
+				// not counted at all, and the run only ended by the force quit.)
 				allOk++
 				done++
 				doContinue = true
@@ -1219,6 +1355,7 @@ forever:
 				var nNoUp, nInRetry uint64
 				var a1err error
 				pushedUp, nNoUp, nInRetry, a1err = s.pushUP(allowUp, item)
+				inretry += nInRetry // it comes with an error; a pending retry must hold off the force quit
 				if a1err != nil {
 					dlog(cfg.opt.DebugWorker, "ERROR pushUP err='%v' (seg.Id='%s')", a1err, item.segment.ID)
 					continue forsegmentList
@@ -1228,7 +1365,6 @@ forever:
 					dlog(cfg.opt.DebugWorker, " | [DV] PUSHEDup seg.Id='%s' pushedUp=%t inup=%d", item.segment.ID, pushedUp, inup)
 				}
 				noup += nNoUp
-				inretry += nInRetry
 			}
 
 			if !pushedUp && allowDl {
@@ -1238,7 +1374,9 @@ forever:
 					continue forsegmentList
 				}
 				nodl += nNoDl
+				item.mux.RLock() // a download routine may be writing the map
 				Tnodl += uint64(len(item.ignoreDlOn))
+				item.mux.RUnlock()
 				if pushedDl {
 					indl++
 					//if cfg.opt.BUG {
@@ -1261,6 +1399,7 @@ forever:
 		TdlQ := GCounter.GetValue("TOTAL_dlQueueCnt")
 		yeQ = GCounter.GetValue("yencQueueCnt")
 		TyeQ := GCounter.GetValue("TOTAL_yencQueueCnt")
+		caQ := GCounter.GetValue("cacheQueueCnt")
 		// print some stats and check if we're done
 		if !cfg.opt.Bar && (cfg.opt.Verbose || cfg.opt.Debug) {
 			CNTc, CNTd, CNTu := GCounter.GetValue("GoCheckRoutines"), GCounter.GetValue("GoDownsRoutines"), GCounter.GetValue("GoReupsRoutines")
@@ -1390,22 +1529,22 @@ forever:
 		} else if time.Since(lastProgressAt) > noProgressTimeout {
 			dlog(always, "WARN [DV] no progress for %v, giving up: checked=%d/%d done=%d isdl=%d isup=%d indl=%d inup=%d dlQ=%d upQ=%d",
 				noProgressTimeout, checked, todo, done, isdl, isup, indl, inup, dlQ, upQ)
-			closeCase = "noProgress"
+			closeCase, s.unfinished = "noProgress", "noProgress"
 			break forever
 		}
 
 		// checkedOn only changes in check routines: once all are gone, unchecked items stay unchecked.
 		// Finish what is in flight, then quit instead of waiting for checked == todo forever.
-		if checked != todo && checkersGone && inup == 0 && indl == 0 && inretry == 0 && inyenc == 0 && dlQ == 0 && upQ == 0 && yeQ == 0 {
+		if checked != todo && checkersGone && inup == 0 && indl == 0 && inretry == 0 && inyenc == 0 && dlQ == 0 && upQ == 0 && yeQ == 0 && caQ == 0 {
 			dlog(always, "WARN [DV] all check routines are gone, %d/%d items were not checked on every provider: giving up on them", todo-checked, todo)
-			closeCase = "checkersGone"
+			closeCase, s.unfinished = "checkersGone", "checkersGone"
 			break forever
 		}
 
 		// continue as long as any of this triggers because stuff is still in queues and processing
-		if checked != todo || inup > 0 || indl > 0 || inretry > 0 || inyenc > 0 || dlQ > 0 || upQ > 0 || yeQ > 0 {
-			dlog(cfg.opt.DebugWorker, "\n[DV] continue [ allOk=%d | checked=%d !=? todo=%d | done=%d | TupQ=%d !=? isup=%d || TdlQ=%d !=? isdl=%d || inup=%d > 0? || indl=%d > 0? || inretry=%d > 0? || dlQ=%d > 0? || upQ=%d > 0? || yeQ=%d > 0? ]\n",
-				allOk, checked, todo, done, TupQ, isup, TdlQ, isdl, inup, indl, inretry, dlQ, upQ, yeQ)
+		if checked != todo || inup > 0 || indl > 0 || inretry > 0 || inyenc > 0 || dlQ > 0 || upQ > 0 || yeQ > 0 || caQ > 0 {
+			dlog(cfg.opt.DebugWorker, "\n[DV] continue [ allOk=%d | checked=%d !=? todo=%d | done=%d | TupQ=%d !=? isup=%d || TdlQ=%d !=? isdl=%d || inup=%d > 0? || indl=%d > 0? || inretry=%d > 0? || dlQ=%d > 0? || upQ=%d > 0? || yeQ=%d > 0? || caQ=%d > 0? ]\n",
+				allOk, checked, todo, done, TupQ, isup, TdlQ, isdl, inup, indl, inretry, dlQ, upQ, yeQ, caQ)
 			continue forever
 		}
 
@@ -1481,7 +1620,8 @@ forever:
 			closeWait++
 			if closeWait >= 15 {
 				dlog(always, "... force quit ...")
-				return
+				closeCase, s.unfinished = "forceQuit", "forceQuit"
+				break forever
 			}
 			closeCase = ""
 		}
@@ -1489,6 +1629,36 @@ forever:
 			dlog(always, " | DV closeCase='%s' closeWait=%d", closeCase, closeWait)
 		}
 	} // end forever
+	if s.stopped() {
+		if s.unfinished != "" {
+			s.unfinished = "stopped" // stop() came during the last round: the routines it ended look like a give-up
+		}
+	} else if s.unfinished == "" && s.downGroup() != "" {
+		// markDown: a conn was wanted there and none could be had, so something was not done
+		s.unfinished = "providerDown"
+	} else if s.unfinished == "" {
+		// a provider may be gone without being down: markDown waits until no conn to it is open
+		for _, item := range s.segmentList {
+			if item.gaveUp() {
+				s.unfinished = "errors"
+				dlog(always, "WARN [DV] gave up on seg.Id='%s' after errors", item.segment.ID)
+			}
+		}
+	}
+	if s.unfinished == "" && (cfg.opt.DlAll || cfg.opt.DlMissing) {
+		notCached := 0
+		for _, item := range s.segmentList {
+			item.mux.RLock()
+			if item.cacheFailed {
+				notCached++
+			}
+			item.mux.RUnlock()
+		}
+		if notCached > 0 {
+			dlog(always, "WARN [DV] %d downloaded articles could not be written to the cache", notCached)
+			s.unfinished = "notCached"
+		}
+	}
 
 	dlog(cfg.opt.DebugWorker, "%s\n   WorkDivider quit: closeCase='%s'", logstring, closeCase)
 

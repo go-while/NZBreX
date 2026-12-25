@@ -189,7 +189,7 @@ func (d *Decoder) run() (badcrc bool, err error) {
 			return false, fmt.Errorf("ERROR in yenc.Decoder.run() empty Name field fn='%s' part=%d", d.Part.Name, d.Part.Number)
 		}
 		if processed[d.Part.Name] == nil {
-			processed[d.Part.Name] = make(map[int]bool, d.total)
+			processed[d.Part.Name] = make(map[int]bool) // not sized by d.total: the article sets it
 		}
 		if processed[d.Part.Name][d.Part.Number] {
 			return false, fmt.Errorf("ERROR in yenc.Decoder.run() already processed fn='%s' part=%d", d.Part.Name, d.Part.Number)
@@ -425,6 +425,9 @@ func (d *Decoder) ReadPartHeader(line string) (err error) {
 	} else {
 		return fmt.Errorf("error in yenc.ReadPartHeader: no input provided")
 	}
+	if s == "" { // d.Dat holds no =ypart line
+		return fmt.Errorf("error in yenc.ReadPartHeader: no =ypart line found")
+	}
 	// split on space for headers
 	parts := strings.Split(s[6:], " ")
 	for i := range parts {
@@ -643,6 +646,9 @@ func (d *Decoder) ParseTrailerNew(line string) error {
 				return fmt.Errorf("error in yenc.ParseTrailer: crc32 parse error '%s' err='%v'", kv[1], err)
 			}
 			d.Fullcrc32 = crc
+			if !d.Multipart { // the only part is the whole file
+				d.Part.Crc32 = crc
+			}
 		case "part":
 			// parse part number as int
 			// this is the part number of the part trailer
@@ -800,10 +806,8 @@ func (d *Decoder) DecodeYenc() ([]byte, error) {
 		}
 		if strings.HasPrefix(*line, "=yend") {
 			//log.Printf("... parseTrailer")
-			if err := d.ParseTrailerNew(*line); err != nil {
-				return nil, err
-			}
-			continue
+			// text after the yEnc block is no data
+			return decoded, d.ParseTrailerNew(*line)
 		}
 		// Append the current line to the buffer
 		buffer = append(buffer, []byte(*line)...)

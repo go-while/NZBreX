@@ -4,8 +4,11 @@ import (
 	"bufio"
 	"net"
 	"strings"
+	"sync"
 	gotesting "testing" // Workers.go declares a const named testing
 	"time"
+
+	"github.com/go-while/go-loggedrwmutex"
 )
 
 // Plan 2.2: CAPABILITIES before AUTHINFO used to dereference a nil
@@ -44,4 +47,31 @@ func TestProxyCapabilitiesBeforeAuth(t *gotesting.T) {
 		}
 	}
 	cli.Write([]byte("QUIT\r\n"))
+}
+
+// GoWorkDivider records why it quit with work left. A stop is not a give-up:
+// its callers handle it.
+func TestDividerUnfinished(t *gotesting.T) {
+	testCfg()
+	for _, want := range []string{"checkersGone", "stopped"} {
+		s := &SESSION{
+			mux:      &loggedrwmutex.LoggedSyncRWMutex{Name: "TEST-SESSION"},
+			stopChan: make(chan struct{}),
+			divWake:  make(chan struct{}, 1),
+			providerList: []*Provider{{Name: "a", Group: "a", Enabled: true, MaxConns: 1,
+				mux: &loggedrwmutex.LoggedSyncRWMutex{Name: "a"}}},
+			segmentList: []*segmentChanItem{testItem("a")},
+		}
+		s.makeSegmentChans(1)
+		s.checkersExit(s.providerList[0], 1) // could not connect
+		if want == "stopped" {
+			s.stop()
+		}
+		var start, done sync.WaitGroup
+		done.Add(1)
+		s.GoWorkDivider(&start, &done)
+		if s.unfinished != want {
+			t.Errorf("unfinished=%q, want %q", s.unfinished, want)
+		}
+	}
 }

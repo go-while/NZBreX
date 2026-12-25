@@ -144,8 +144,10 @@ type Provider struct {
 	mux *loggedrwmutex.LoggedSyncRWMutex // debug mutex
 	// down is set when the conn pool gave up dialing (see markDown). Each session has
 	// its own provider copies, so it only lasts for the session. Never set in proxy mode.
-	down atomic.Bool
-	id   int // will be set in loadProviderList
+	down     atomic.Bool
+	checking atomic.Int64 // check routines at work
+	noWorker atomic.Int64 // workers that never start, see workersFailed
+	id       int          // will be set in loadProviderList
 	// flags
 	capabilities struct {
 		check  bool // if true, provider supports checking articles
@@ -217,6 +219,9 @@ type segmentChanItem struct {
 	retryOn          map[int]bool                     // [provider.id]bool
 	errorOn          map[int]bool                     // [provider.id]bool // not in use ... ?!
 	dmcaOn           map[int]bool                     // [provider.id]bool
+	downFails        map[string]int                   // [provider.Group] failed downloads there, see flagDownFailed
+	upFails          map[int]int                      // [provider.id] failed uploads there, see countUpFail
+	checkFailed      bool                             // on some provider group the check could not be done
 	article          []string                         // contains the downloaded segment/article
 	head             []string                         // contains the head
 	body             []string                         // contains the body
@@ -230,6 +235,7 @@ type segmentChanItem struct {
 	flagisYenc       bool                             // if true, item has been written to yenc cache
 	flagCache        bool                             // if true, item is cached
 	retireWhenCached bool                             // downloaded with nowhere to upload it: the cache writer gives its mem slot back
+	cacheFailed      bool                             // the cache writer could not store it
 	memlocked        int                              // 1 while the item holds a mem slot; only MemLimiter sets it, under its mux
 	checkedOn        int                              // counts up if item has been checked on a provider
 	pushedDL         int                              // a counter for debugging

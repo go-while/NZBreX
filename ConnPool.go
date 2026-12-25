@@ -10,6 +10,7 @@ package main
  */
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -68,16 +69,42 @@ var (
 // long a big article takes as a whole. A fixed deadline per command (ExtendConn,
 // switched off by UseNoDeadline) would cut off slow but steady transfers.
 // The timeout is 0 (off) during the handshake, which has its own absolute deadline.
+// Once the session has stopped, the read deadline is renewed only once more: a reply in
+// flight can still end, one that trickles in forever no longer holds up the session.
 type idleConn struct {
 	net.Conn
-	idle atomic.Int64 // time.Duration; 0 = off
+	idle atomic.Int64    // time.Duration; 0 = off
+	line int             // bytes read since the last line feed
+	stop <-chan struct{} // the session's stopChan (nil: never stops)
+	last bool            // stop was seen: the read deadline stays as it is
 }
 
+// minMaxLine: the line limit of idleConn is -maxartsize, but not less than this.
+const minMaxLine = 64 << 10
+
+var errReplyLineTooLong = errors.New("reply line too long")
+
 func (c *idleConn) Read(p []byte) (int, error) {
-	if d := time.Duration(c.idle.Load()); d > 0 {
+	if d := time.Duration(c.idle.Load()); d > 0 && !c.last {
+		select {
+		case <-c.stop:
+			c.last = true
+		default:
+		}
 		c.Conn.SetReadDeadline(time.Now().Add(d))
 	}
-	return c.Conn.Read(p)
+	// textproto collects a line without any limit: end one that is longer than an article
+	// may be. The error stays, bufio hands out what came before it as a line.
+	if c.line > max(cfg.opt.MaxArtSize, minMaxLine) {
+		return 0, errReplyLineTooLong
+	}
+	n, err := c.Conn.Read(p)
+	if i := bytes.LastIndexByte(p[:n], '\n'); i >= 0 {
+		c.line = n - i - 1
+	} else {
+		c.line += n
+	}
+	return n, err
 }
 
 func (c *idleConn) Write(p []byte) (int, error) {
@@ -131,6 +158,9 @@ type ConnPool struct {
 	// dialSem limits the connections being set up at once (dial, TLS, auth) to
 	// connDialParallel, so a provider doesn't get MaxConns handshakes in one burst.
 	dialSem chan struct{}
+	// dialErr and dialErrAt: GetConn's last give-up in proxy mode (see proxyDialPause)
+	dialErr   error
+	dialErrAt time.Time
 }
 
 // connDialParallel is how many connections to one provider are set up at once.
@@ -139,6 +169,10 @@ type ConnPool struct {
 // start (10 s at MaxConns 20, a minute at 50), paid again by every NZB of a
 // -nzbdir or web queue run.
 const connDialParallel = 8
+
+// proxyDialPause is how long the proxy does not dial a provider again after GetConn
+// gave up on it: every request paid the retries before it asked the next provider.
+const proxyDialPause = 30 * time.Second
 
 // errSessionStopped is returned by waits that gave up because the session stopped.
 var errSessionStopped = errors.New("session stopped")
@@ -149,6 +183,18 @@ var errNoConn = errors.New("no connection")
 // errDial: the TCP/TLS dial itself failed (refused, timeout, unreachable), not the banner or auth.
 var errDial = errors.New("dial failed")
 
+// errRefused: the provider's greeting or its answer to AUTHINFO was a 4xx or 5xx code.
+var errRefused = errors.New("refused by the provider")
+
+// refusedErr adds errRefused to err if that is a 4xx or 5xx reply.
+func refusedErr(err error) error {
+	var reply *textproto.Error
+	if errors.As(err, &reply) && reply.Code >= 400 {
+		return fmt.Errorf("%w: %w", errRefused, err)
+	}
+	return err
+}
+
 // markDown takes the provider out of this session: every routine and the divider skip it
 // from now on, instead of paying GetConn's dial retries again for every item.
 func (p *Provider) markDown(err error) {
@@ -158,6 +204,14 @@ func (p *Provider) markDown(err error) {
 }
 
 func (p *Provider) isDown() bool { return p.down.Load() }
+
+// hasOpenConns reports whether any connection is established. ConnPool.openConns
+// does not tell: it also counts the dials in progress.
+func (p *Provider) hasOpenConns() bool {
+	p.mux.RLock()
+	defer p.mux.RUnlock()
+	return p.OpenConns > 0
+}
 
 func NewConnPool(s *SESSION, provider *Provider, workerWGconnReady *sync.WaitGroup) {
 	provider.mux.Lock()         // NewConnPool mutex #d028
@@ -317,7 +371,7 @@ func (c *ConnPool) connect() (connitem *ConnItem, err error) {
 	dlog(cfg.opt.DebugConnPool, "ConPool connect raw conn established '%s' took=(%d ms)", c.provider.Name, time.Since(start).Milliseconds())
 
 	// every read and write gets an idle timeout once the handshake is done
-	conn = &idleConn{Conn: conn}
+	conn = &idleConn{Conn: conn, stop: c.sessStop}
 
 	// bound the greeting and login; cleared again once the conn is handed out
 	conn.SetDeadline(time.Now().Add(connHandshakeTimeout))
@@ -344,7 +398,7 @@ func (c *ConnPool) connect() (connitem *ConnItem, err error) {
 		if err == nil {
 			err = fmt.Errorf("unexpected welcome banner code=%d msg='%s'", code, msg)
 		}
-		return nil, fmt.Errorf("error connect '%s': %w", c.provider.Name, err)
+		return nil, fmt.Errorf("error connect '%s': %w", c.provider.Name, refusedErr(err))
 	}
 	dlog(cfg.opt.DebugConnPool, "ConnPool connect welcome '%s' time0=(%d ms) time00=(%d ms) time000=(%d ms)", c.provider.Name, time.Since(time0).Milliseconds(), time.Since(time00).Milliseconds(), time.Since(time000).Milliseconds())
 	if !c.wants_auth {
@@ -382,7 +436,7 @@ func (c *ConnPool) auth(srvtp *textproto.Conn, conn net.Conn, start time.Time) (
 			conn.Close()
 		}
 		//dlog(always, "ERROR AUTH#2 ReadCodeLine(381) step#2 '%s' code=%d msg='%s' err='%v'", c.provider.Name, code, msg, err)
-		return nil, err
+		return nil, refusedErr(err)
 	}
 	time3 := time.Now()
 	// send auth password sequence
@@ -404,7 +458,7 @@ func (c *ConnPool) auth(srvtp *textproto.Conn, conn net.Conn, start time.Time) (
 			conn.Close()
 		}
 		//dlog(always, "ERROR AUTH#4 ReadCodeLine(281) '%s' no retry err='%v'", c.provider.Name, err)
-		return nil, err
+		return nil, refusedErr(err)
 	}
 	time5 := time.Now()
 	connitem = &ConnItem{c: c, connid: c.newconnid(), created: time.Now(), srvtp: srvtp, conn: conn, writer: bufio.NewWriter(conn)}
@@ -437,9 +491,10 @@ func (c *ConnPool) NewConn() (connitem *ConnItem, err error) {
 			c.mux.Unlock() // mutex c460
 			return nil, fmt.Errorf("error in ConnPool NewConn: connect failed '%s' err='%w'", c.provider.Name, err)
 		}
-		c.mux.RLock() // mutex c461
+		c.mux.Lock()              // mutex c461
+		c.dialErrAt = time.Time{} // the provider is back
 		dlog(cfg.opt.DebugConnPool, "ConnPool NewConn: got new connid=%d '%s' openConns after=%d/%d before=%d connectTook=(%d ms) err='%v", connitem.connid, c.provider.Name, c.openConns, c.provider.MaxConns, openConnsBefore, time.Since(start).Milliseconds(), err)
-		c.mux.RUnlock() // mutex c461
+		c.mux.Unlock() // mutex c461
 		// we have a new connection!
 		GCounter.Incr("TOTAL_NewConns")
 		go c.provider.IncrementOpenConns()
@@ -501,10 +556,12 @@ getConnFromPool:
 
 					dlog(always, "INFO ConnPool GetConn: got long idle=(%d ms) '%s', close and get NewConn", time.Since(connitem.parktime).Milliseconds(), c.provider.Name)
 					c.CloseConn(connitem, nil)
-					connitem, err = c.NewConn()
-					if err != nil || connitem == nil || connitem.conn == nil {
+					// not into the named results: a later pass would return its conn with this err
+					newconnitem, nerr := c.NewConn()
+					if nerr != nil || newconnitem == nil || newconnitem.conn == nil {
 						continue getConnFromPool
 					}
+					connitem = newconnitem
 					// extend the read deadline of the new connection
 				}
 
@@ -516,7 +573,7 @@ getConnFromPool:
 
 			GCounter.Incr("TOTAL_GetConns")
 			dlog(cfg.opt.DebugConnPool, "GetConn got one from pool '%s' took='%v'", c.provider.Name, time.Since(start))
-			return
+			return connitem, nil
 
 		default:
 			// chan ran empty: no idle conn in pool
@@ -541,6 +598,9 @@ getConnFromPool:
 
 				select {
 				case connitem = <-c.pool:
+				case <-time.After(time.Second):
+					// a closed conn or a failed dial frees a slot without parking anything: look again
+					continue getConnFromPool
 				case <-c.sessStop:
 					return nil, fmt.Errorf("error in ConnPool GetConn '%s': %w", c.provider.Name, errSessionStopped)
 				}
@@ -550,10 +610,14 @@ getConnFromPool:
 				}
 				GCounter.Incr("TOTAL_GetConns")
 				dlog(cfg.opt.DebugConnPool, "ConnPool GetConn: released, got connid=%d age=(%v) %s: waited='%v'", connitem.connid, time.Since(connitem.parktime), c.provider.Name, time.Since(waiting))
-				return
+				return connitem, nil
 			}
 			dlog(cfg.opt.DebugConnPool, "ConnPool GetConn: try to open a new connection '%s' openConns=%d provider.MaxConns=%d", c.provider.Name, c.openConns, c.provider.MaxConns)
+			dialErr, paused := c.dialErr, time.Since(c.dialErrAt) < proxyDialPause
 			c.mux.RUnlock() // mutex c458
+			if paused {
+				return nil, fmt.Errorf("error in ConnPool GetConn '%s': not dialled again yet: %w", c.provider.Name, dialErr)
+			}
 
 			select {
 			case <-c.sessStop:
@@ -571,9 +635,16 @@ getConnFromPool:
 					// we have retried too often
 					dlog(cfg.opt.DebugConnPool, "ERROR in ConnPool GetConn: retried %d times to get a new conn '%s' giving up! aerr='%v'", retried, c.provider.Name, aerr)
 					err = aerr
-					if errors.Is(aerr, errDial) && c.s != nil && !c.s.proxy {
-						// the proxy's pools live as long as the process: never mark them down
-						c.provider.markDown(aerr)
+					if c.s != nil && (errors.Is(aerr, errDial) || errors.Is(aerr, errRefused)) && !c.provider.hasOpenConns() {
+						// not when other conns still work: the provider may only refuse more of them
+						if c.s.proxy {
+							// the proxy's pools live as long as the process: never mark them down
+							c.mux.Lock()
+							c.dialErr, c.dialErrAt = aerr, time.Now()
+							c.mux.Unlock()
+						} else {
+							c.provider.markDown(aerr)
+						}
 					}
 					break getConnFromPool // break out of the for loop
 				}
@@ -658,9 +729,7 @@ func (c *ConnPool) CloseConn(connitem *ConnItem, sharedConnChan chan *ConnItem) 
 // closeConnOnce closes an open connitem and decrements the open counters.
 // The caller checked connitem.conn != nil; conn is set to nil here, so it runs once per conn.
 func (c *ConnPool) closeConnOnce(connitem *ConnItem) {
-	if cfg.opt.DebugConnPool {
-		GCounter.Incr("TOTAL_DisConns")
-	}
+	GCounter.Incr("TOTAL_DisConns") // always, like TOTAL_NewConns: /api/stats subtracts the two
 	if connitem.srvtp != nil {
 		// close the textproto connection
 		if err := connitem.srvtp.Close(); err != nil {
@@ -853,7 +922,7 @@ func GetNewSharedConnChannel(wid int, provider *Provider) (sharedCC chan *ConnIt
 		return nil, err
 	}
 	sharedCC = make(chan *ConnItem, 1) // shares 1 connection between goroutines
-	sharedCC <- connitem
+	SharedConnReturn(sharedCC, connitem, provider)
 	return sharedCC, nil
 }
 
@@ -889,6 +958,10 @@ func SharedConnGet(sharedCC chan *ConnItem, provider *Provider) (connitem *ConnI
 			// but the .conn is nil
 			dlog(always, "ERROR SharedConnGet: .conn is nil aconnitem='%#v' provider='%s'", aconnitem, provider.Name)
 			needNewConn = true
+		} else if !aconnitem.parktime.IsZero() && time.Since(aconnitem.parktime) > DefaultConnExpire {
+			// unused for so long that the server may have closed it: take a new one, as GetConn does
+			provider.ConnPool.CloseConn(aconnitem, nil) // nil: the token stays with us
+			needNewConn = true
 		}
 	}
 	if !needNewConn && aconnitem != nil && aconnitem.conn != nil {
@@ -921,7 +994,10 @@ func SharedConnGet(sharedCC chan *ConnItem, provider *Provider) (connitem *ConnI
 // It is important to return the connection to the shared channel so that other goroutines can use it.
 func SharedConnReturn(sharedCC chan *ConnItem, connitem *ConnItem, provider *Provider) {
 	provider.ConnPool.ExtendConn(connitem) // SharedConnReturn
-	sharedCC <- connitem                   // put the connection back into the channel to share it with other goroutines
+	if connitem != nil {
+		connitem.parktime = time.Now() // SharedConnGet looks at the age
+	}
+	sharedCC <- connitem // put the connection back into the channel to share it with other goroutines
 } // end func SharedConnReturn
 
 // ReturnSharedConnToPool returns a shared connection to the pool.

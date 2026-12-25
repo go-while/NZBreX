@@ -74,3 +74,17 @@ jobs:
         run: |
           GOEXPERIMENT=simd go test -tags rapidyenc ./rapidyenc/
           GOEXPERIMENT=simd go build -tags rapidyenc -o /dev/null .
+
+  windows:
+    name: Windows (cache writer)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      GOEXPERIMENT: simd
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Test the cache writer
+        run: go test -run TestCacheWriter -timeout 5m .

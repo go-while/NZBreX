@@ -42,8 +42,7 @@ Only one mode per process.
 - If `provider.Group` is not set, each provider with an empty group creates a group by `provider.Name`.
 - **Check**, **Download**, and **Upload** can run concurrently or sequentially:
   - **Check** first (`-checkfirst`), then **Download** and **Upload** concurrently
-  - Or with `-uploadlater` (TODO): **Download** only, then **Upload** later
-  - Set `NoUpload` to skip uploading but allow download into cache.
+  - Set `NoUpload` to skip uploading to a provider. Without a provider that takes uploads, articles are only downloaded with `-dlmissing` or `-dlall`.
 - Upload priorities follow the order in `provider.json`.
 
 ---
@@ -51,7 +50,8 @@ Only one mode per process.
 ## Behavior
 
 - For **every connection**, 1 `go GoWorker(...)` is spawned with 3 private goroutines (Check, Down, Reup).
-- The article body is uploaded exactly as originally received.
+- The article body is uploaded exactly as originally received. **Without `-crc32` its yEnc data is not checked:** a damaged copy from one provider is then uploaded to the others. Use `-crc32` for refreshes.
+- Also without `-crc32`, an article without a body, or with another Message-ID than the one asked for, counts as damaged and is fetched from the next provider.
 - Some non-essential headers may be removed during re-upload:
 
   ```go
@@ -67,20 +67,23 @@ Only one mode per process.
     "Organization:",
   }
   ```
-- The **Date** header is updated to the current date.
+- The **Date** header is updated to the current date, and **Path** is replaced.
 
 - Once successfully uploaded to one provider, the article should propagate to others.
+- A run that could not do its work ends with exit code 1 (`-nzbdir` moves the NZB to `failed/`, `-web` marks the job as failed): a provider could not be reached or went away, errors ended the work on an article, or with `-dlall`/`-dlmissing` an article could not be written to the cache. Articles that no provider has, or that a provider refuses, are no such error. Neither is a yEnc part or a merged file (`-yencout`, `-yencmerge`) that could not be written or completed: only the log says so.
+- An NZB may have up to 256 MiB (unpacked; a `-web` upload up to 128 MiB) and 2.5 million segments.
 
 ---
 
 ## Cache
 
 - The cache is a folder with subfolders for each NZB, holding downloaded **segment.art** files.
-- The subfolder is the sha256 hash of the nzb file; **.art** files are hashed by `<messageID@xyz>` (including `<` and `>`).
-- To fill your cache, set all providers to `'NoUpload': true`.
+- The subfolder is the sha256 hash of the NZB's file name; **.art** files are hashed by `<messageID@xyz>` (including `<` and `>`). The files of `-yencout` and `-yencmerge` are in `<that hash>-<hash of the articles in the NZB>/yenc`.
+- To fill your cache, run with `-cd` and `-dlall` (every article) or `-dlmissing` (only those missing on a provider). `'NoUpload': true` on all providers keeps such a run from uploading.
+- Articles from the cache are checked like downloaded ones; a damaged file is removed and the article downloaded again.
 - The cache is checked before download requests; uploads are always fed from cache if available.
 - DL/UL queues can rise and fall as items are checked and processed.
-- Warning: the `-cc` (Check Cache on Boot) flag can be hard on traditional hard drives if `-crw` is set high (default 100).
+- Warning: the `-cc` (Check Cache on Boot) flag can be hard on traditional hard drives if `-crw` is set high (default 8).
 
 ---
 
@@ -156,27 +159,24 @@ The Windows executable will be statically linked and only depend on core Windows
 Run with the following arguments:
 
 - You can use single `-` or double `--` for flags.
+- Boolean flags need `=` for a value: `-verbose=false`. `-verbose false` is refused.
 - `-help` prints the latest help with all arguments and info texts.
 
 **Main flags:**
 
-- `-nzb string` /path/file.nzb (default "test.nzb")
+- `-nzb string` /path/file.nzb or .nzb.gz (default "nzbs/ubuntu-24.04-live-server-amd64.iso.nzb.gz")
 - `-provider string` /path/provider.json (default "provider.json")
 - `-cc` [true|false] check NZB vs cache on boot (default: false)
 - `-cd string` /path/to/cache/dir
-- `-crw int` number of Cache Reader/Writer routines (default 100)
-- `-crc32` [true|false] check CRC32 of articles while downloading (default: false)
+- `-crw int` number of Cache Reader/Writer routines (default 8)
+- `-crc32` [true|false] check CRC32 of articles while downloading; recommended for refreshes, because without it damaged articles are uploaded unchecked (default: false)
 - `-checkfirst` [true|false] if false: start downs/reups as soon as segments are checked (default: false)
-- `-uploadlater` (TODO) [true|false] needs cache! start uploads when everything is cached (default: false)
-- `-nzbdir` /path watch this directory: process its `.nzb`/`.nzb.gz` files one at a time, oldest first. A file is taken once it is unchanged between two scans; afterwards it moves to `done/` (or `failed/` if the run couldn't start) in that directory. SIGINT/SIGTERM stops the running NZB, which stays in place for the next start. Not with `-nzb`, `-web` or the proxy.
+- `-nzbdir` /path watch this directory: process its `.nzb`/`.nzb.gz` files one at a time, oldest first. A file is taken once it is unchanged between two scans; afterwards it moves to `done/` (or `failed/` if the run couldn't start or gave up, for example because a provider was unreachable or went away) in that directory. SIGINT/SIGTERM stops the running NZB, which stays in place for the next start. Not with `-nzb`, `-web` or the proxy.
 - `-dirrefresh` seconds with `-nzbdir`: scan interval (default: 60, minimum 15)
 - `-checkonly` [true|false] check online status only: no downs/reups (default: false)
-- `-verify` [true|false] waits and tries to verify/recheck all reups (default: false)
 - `-verbose` [true|false] more output (default: true)
 - `-discard` [true|false] reduce console output to minimum (default: false)
 - `-log` [true|false] logs to file (default: false)
-- `-bar` [true|false] show progress bars (buggy) (default: false)
-- `-bug` [true|false] full debug (default: false)
 - `-debug` [true|false] part debug (default: false)
 - `-debugcache` [true|false] (default: false)
 - `-printstats int` print stats every N seconds. 0 is spammy, -1 disables output.
@@ -193,10 +193,10 @@ Run with the following arguments:
 - `-profweb` start profiling webserver at address
 - `-version` print app version
 - `-benchmark` measure how fast this machine decodes yEnc and exit: go-yenc-simd with every CPU kernel it can use, and in the rapidyenc build also the C decoder (`-benchtime` sets the time per value, default 1s)
-- `-yenccpu` limit parallel decoding with -crc32=true (default: 8)
-- `-yencout` [true|false] write yenc parts to cache (needs -cd)
-- `-yencmerge` [true|false] merge yenc parts into target files
-- `-yencdelparts` [true|false] delete .part.N.yenc files after merge (only with -yencmerge)
+- `-yenccpu` limit parallel decoding with -crc32=true (default: 0 = number of CPUs)
+- `-yencout` [true|false] write yenc parts to cache (needs -cd and -crc32)
+- `-yencmerge` [true|false] merge yenc parts into target files (needs -cd and -crc32). A file with a missing part is not merged: its parts stay for a later run.
+- `-yencdelparts` [true|false] delete the yenc parts after the merge (only with -yencmerge)
 - `-rapidyencbufsize` "set only if you know what you do! (default: 4K) (experimental/testing)"
 - `-doublecheckrapidyenccrc` "[true|false] (experimental/testing)"
 - `-yenctest` select mode 1 (bytes), 2 (lines), or 3 (direct) or 4 (rapidyenc C or go-yenc-simd, see Build Instructions) for -crc32. Mode 2 uses less memory, 3 is experimental. (default: 4)
@@ -246,7 +246,7 @@ From other machines a login is required. Create a user once, then start with the
 - `-web` [true|false] start the web server (default: false)
 - `-webaddr` listen address (default: `127.0.0.1:11911`; `:11911` listens on all addresses)
 - `-webpasswd` passwd file with the web users. Without it the server only starts on a loopback address.
-- `-webadduser` `'username|password'` (both at least 10 characters) or `'auto|auto'`: add a user to `-webpasswd` and exit. A running server picks up new users without a restart.
+- `-webadduser` `'username|password'` (both at least 10 characters) or `'auto|auto'`: add a user to `-webpasswd` and exit. Adding an existing name replaces its password. A running server picks up new users without a restart.
 - `-webssl` [true|false] serve HTTPS (TLS 1.2+) with `-webssl-crt` and `-webssl-key` (default: `fullchain.pem`, `privkey.pem`)
 - `-webhosts` host names the server answers to, comma separated, e.g. `nzbrex.example.org` when it runs behind a reverse proxy. `localhost`, `127.0.0.1`, `::1` and the `-webaddr` host are always allowed.
 
@@ -278,7 +278,7 @@ Start:
 - `-proxytls` port for NNTP over TLS (TLS 1.2+), e.g. `1563` (default: 0 = off). Both can run at once.
 - `-tlscrt` / `-tlskey` certificate and key for `-proxytls` (default: `fullchain.pem`, `privkey.pem`)
 - `-proxypasswdfile` file with the proxy users (default: `.proxypasswd`). It is re-read about once a minute, so new users work without a restart.
-- `-proxyadduser` `'username|password|maxconns|expires|nopost'`: add a user and exit. Username and password need at least 10 characters. `maxconns` limits the user's connections, and 0 means no limit. `expires` is a duration (`30d`, `12h`, `45m`) or a Unix time; proxy users always expire. `'auto|auto|...'` generates username and password and prints them.
+- `-proxyadduser` `'username|password|maxconns|expires|nopost'`: add a user and exit. Adding an existing name replaces its password and settings. Username and password need at least 10 characters. `maxconns` limits the user's connections, and 0 means no limit. `expires` is a duration (`30d`, `12h`, `45m`) or a Unix time; proxy users always expire. `'auto|auto|...'` generates username and password and prints them.
 
 Clients have 60 s to log in and are disconnected after 5 minutes without a command. Without users nobody can log in. The proxy can't run in the same process as `-web`, `-nzb` or `-nzbdir`.
 
@@ -290,7 +290,7 @@ Clients have 60 s to log in and are disconnected after 5 minutes without a comma
 - `NoDownload`: true|false, disables downloads from provider
 - `NoUpload`: true|false, disables upload to provider
 - `Newsreader`: true|false, the account allows group commands (`GROUP`, `LIST`, `OVER`, ...); the NNTP proxy sends those, and articles by number, only to such providers
-- `Group`: string, group providers for deduplication
+- `Group`: string, group providers for deduplication. All enabled providers of a group need the same `NoDownload` and `NoUpload` values.
 - `Name`: string, provider name (for debug/output)
 - `Host`: string, server hostname or IP
 - `Port`: int, server port

@@ -93,6 +93,29 @@ nzbfile=&nzbparser.Nzb{Comment:"", Meta:map[string]string{},
 	*
 */
 
+// maxNzbSize limits the unpacked size of an NZB file: the parser holds all of it
+// in memory, and a small .gz can unpack to many GB. 256 MiB is about 2.5 million
+// segments, or 1.8 TB of articles. maxNzbSegments limits their number as well: a
+// session needs over 2 KB for each, and a crafted file fits four times as many.
+var (
+	maxNzbSize     int64 = 256 << 20
+	maxNzbSegments       = 2500000
+)
+
+// nzbLimitReader fails once more than left bytes were read from r.
+type nzbLimitReader struct {
+	r    io.Reader
+	left int64
+}
+
+func (l *nzbLimitReader) Read(p []byte) (int, error) {
+	n, err := l.r.Read(p)
+	if l.left -= int64(n); l.left < 0 {
+		return 0, fmt.Errorf("NZB file too large: more than %d bytes unpacked", maxNzbSize)
+	}
+	return n, err
+}
+
 func loadNzbFile(path string) (*nzbparser.Nzb, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -145,9 +168,12 @@ func loadNzbFile(path string) (*nzbparser.Nzb, error) {
 		parsedReader = f
 	}
 
-	nzbfile, err := nzbparser.Parse(parsedReader)
+	nzbfile, err := nzbparser.Parse(&nzbLimitReader{r: parsedReader, left: maxNzbSize})
 	if err != nil {
 		return nil, err
+	}
+	if nzbfile.Segments > maxNzbSegments {
+		return nil, fmt.Errorf("NZB file too large: %d segments, the limit is %d", nzbfile.Segments, maxNzbSegments)
 	}
 	return nzbfile, nil
 } // end func loadNzbFile
@@ -185,8 +211,8 @@ func (cfg *Config) loadProviderList(s *SESSION, workerWGconnEstablish *sync.Wait
 	var providerList []*Provider
 	var providerGroups []string
 	id := 0
-	providernames := make(map[string]bool)          // tmp map to check unique/duped provider names
-	providerACL := make(map[string]map[string]bool) // map to check for bad config combinations prevents bypass in pushDL/pushUP
+	providernames := make(map[string]bool)   // tmp map to check unique/duped provider names
+	groupFirst := make(map[string]*Provider) // first provider of each group, to check for bad config combinations prevents bypass in pushDL/pushUP
 	for n := range providers {
 		if !providers[n].Enabled {
 			dlog(cfg.opt.Debug, "CFG Skipped Provider (n=%d) '%s' because not enabled", n, providers[n].Name)
@@ -195,6 +221,11 @@ func (cfg *Config) loadProviderList(s *SESSION, workerWGconnEstablish *sync.Wait
 		if providers[n].MaxConns <= 0 {
 			// GoBootWorkers would never boot workers for it
 			dlog(always, "CFG Skipped Provider (n=%d) '%s' because MaxConns=%d", n, providers[n].Name, providers[n].MaxConns)
+			continue
+		}
+		if providers[n].Host == "" {
+			// NewConnPool makes no pool for it
+			dlog(always, "CFG Skipped Provider (n=%d) '%s' because Host is empty", n, providers[n].Name)
 			continue
 		}
 		Name := providers[n].Name
@@ -214,26 +245,14 @@ func (cfg *Config) loadProviderList(s *SESSION, workerWGconnEstablish *sync.Wait
 			providers[n].Group = Name
 		}
 		Group := providers[n].Group
-		if providerACL[Group] == nil {
-			providerACL[Group] = make(map[string]bool)
-		}
 
 		// check for inconsistent configuration
-		if !providers[n].NoDownload && providerACL[Group]["NoDownload"] {
-			dlog(always, "ERROR loadProviderList provider '%s'. set 'NoDownload' to same value in group '%s'!", Name, Group)
+		if groupFirst[Group] == nil {
+			groupFirst[Group] = &providers[n]
+		}
+		if err := groupConflict(groupFirst[Group], &providers[n]); err != nil {
+			dlog(always, "ERROR loadProviderList %v", err)
 			os.Exit(1)
-		}
-		if !providers[n].NoUpload && providerACL[Group]["NoUpload"] {
-			dlog(always, "ERROR loadProviderList provider '%s'. set 'NoUpload' to same value in group '%s'!", Name, Group)
-			os.Exit(1)
-		}
-
-		// read NoDownload / NoUpload values from provider and set once per group for all
-		if providers[n].NoDownload {
-			providerACL[Group]["NoDownload"] = true
-		}
-		if providers[n].NoUpload {
-			providerACL[Group]["NoUpload"] = true
 		}
 
 		if !slices.Contains(providerGroups, Group) {
@@ -261,6 +280,18 @@ func (cfg *Config) loadProviderList(s *SESSION, workerWGconnEstablish *sync.Wait
 	s.mux.Unlock()
 	return nil
 } // end func loadProviderList
+
+// groupConflict refuses a provider whose NoDownload or NoUpload differs from the first one
+// of its group: they share the group's queues, so each would do the other's work.
+func groupConflict(first, p *Provider) error {
+	if p.NoDownload != first.NoDownload {
+		return fmt.Errorf("provider '%s'. set 'NoDownload' to same value in group '%s'!", p.Name, p.Group)
+	}
+	if p.NoUpload != first.NoUpload {
+		return fmt.Errorf("provider '%s'. set 'NoUpload' to same value in group '%s'!", p.Name, p.Group)
+	}
+	return nil
+}
 
 // LoadHeadersFromFile loads headers from a file and returns them as a slice of strings.
 // It ignores empty lines and checks for specific headers that should not be present.
@@ -296,7 +327,7 @@ func LoadHeadersFromFile(path string) ([]string, error) {
 	hasDate := false
 	for _, line := range lines {
 		for _, hdr := range needHeaders {
-			if strings.HasPrefix(line, hdr) {
+			if headerIs(line, hdr) {
 				dlog(always, "ERROR can not load header '%s' to cleanup!", hdr)
 				os.Exit(1)
 			}
