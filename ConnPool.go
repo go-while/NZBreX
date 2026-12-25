@@ -159,6 +159,14 @@ func (p *Provider) markDown(err error) {
 
 func (p *Provider) isDown() bool { return p.down.Load() }
 
+// hasOpenConns reports whether any connection is established. ConnPool.openConns
+// does not tell: it also counts the dials in progress.
+func (p *Provider) hasOpenConns() bool {
+	p.mux.RLock()
+	defer p.mux.RUnlock()
+	return p.OpenConns > 0
+}
+
 func NewConnPool(s *SESSION, provider *Provider, workerWGconnReady *sync.WaitGroup) {
 	provider.mux.Lock()         // NewConnPool mutex #d028
 	defer provider.mux.Unlock() // NewConnPool mutex #d028
@@ -576,8 +584,9 @@ getConnFromPool:
 					// we have retried too often
 					dlog(cfg.opt.DebugConnPool, "ERROR in ConnPool GetConn: retried %d times to get a new conn '%s' giving up! aerr='%v'", retried, c.provider.Name, aerr)
 					err = aerr
-					if errors.Is(aerr, errDial) && c.s != nil && !c.s.proxy {
-						// the proxy's pools live as long as the process: never mark them down
+					if errors.Is(aerr, errDial) && c.s != nil && !c.s.proxy && !c.provider.hasOpenConns() {
+						// the proxy's pools live as long as the process: never mark them down.
+						// Nor a provider whose other conns still work: it may only refuse more of them.
 						c.provider.markDown(aerr)
 					}
 					break getConnFromPool // break out of the for loop

@@ -382,3 +382,32 @@ func TestGetConnWaiterTakesFreedSlot(t *gotesting.T) {
 		t.Fatal("GetConn still waits although a slot is free")
 	}
 }
+
+// GetConn giving up takes the provider out of the session, but only when none of
+// its connections is up: one worker's failed dials stopped all the others.
+func TestGetConnGiveUpMarksDown(t *gotesting.T) {
+	refused := closedAddr(t)
+	for _, tc := range []struct {
+		name        string
+		addr        string
+		established int
+		down        bool
+	}{
+		{"dial refused", refused, 0, true},
+		{"dial refused, other conn up", refused, 1, false},
+	} {
+		c := testPool(t, tc.addr)
+		c.s = &SESSION{}
+		c.provider.MaxConns, c.provider.MaxConnErrors = 2, 1
+		c.openConns, c.provider.OpenConns = tc.established, tc.established
+		t.Run(tc.name, func(t *gotesting.T) {
+			t.Parallel() // each sleeps DefaultConnectErrSleep
+			if _, err := c.GetConn(); err == nil {
+				t.Fatal("GetConn: want an error")
+			}
+			if got := c.provider.isDown(); got != tc.down {
+				t.Errorf("isDown=%v, want %v", got, tc.down)
+			}
+		})
+	}
+}
