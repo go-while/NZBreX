@@ -421,6 +421,10 @@ func (s *SESSION) GoReupsRoutine(wid int, provider *Provider, item *segmentChanI
 		switch code {
 		case 240:
 			uploaded = true
+		case 440, 441:
+			// refused with a complete reply: the conn stays usable
+			dlog(always, "GoReupsRoutine: CMD_POST refused seg.Id='%s' @ '%s'#'%s' code=%d msg='%s'", item.segment.ID, provider.Name, provider.Group, code, msg)
+			unwanted = true
 		default:
 			dlog(always, "ERROR in GoReupsRoutine: CMD_POST seg.Id='%s' @ '%s'#'%s' err='%v'", item.segment.ID, provider.Name, provider.Group, err)
 			err = fmt.Errorf("error in GoReupsRoutine: CMD_POST seg.Id='%s' @ '%s'#'%s' code=%d msg='%s' err='%v'", item.segment.ID, provider.Name, provider.Group, code, msg, err)
@@ -443,7 +447,7 @@ func (s *SESSION) GoReupsRoutine(wid int, provider *Provider, item *segmentChanI
 			retry = true
 			err = nil
 			// pass
-		case 437:
+		case 435, 437:
 			unwanted = true
 			err = nil
 			// pass

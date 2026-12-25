@@ -100,3 +100,26 @@ func TestE2EIHAVE436IsRetried(t *gotesting.T) {
 		t.Errorf("%d IHAVE, %d stored, want 3 and 1\n%s", got, stored.Load(), e2eTail([]byte(out)))
 	}
 }
+
+// A refused article (435, 437, 440, 441) leaves the connection usable: no new
+// login for each of them.
+func TestE2ERefusedUploadKeepsConn(t *gotesting.T) {
+	const n = 20
+	for _, c := range []struct{ cmd, first, final string }{
+		{"IHAVE", "435 Not wanted", ""},
+		{"POST", "440 Posting not allowed", ""},
+		{"POST", "", "441 Posting failed"},
+	} {
+		t.Run(c.cmd+" "+c.first+c.final, func(t *gotesting.T) {
+			t.Parallel()
+			srv, _ := e2eUpTarget(t, c.cmd, func(int64) (string, string) { return c.first, c.final })
+			out := e2eUpload(t, n, []e2eProvider{e2eProv("b", srv, true)})
+			if got := srv.Count(c.cmd); got != n {
+				t.Errorf("%d %s, want %d (one per article)\n%s", got, c.cmd, n, e2eTail([]byte(out)))
+			}
+			if got := srv.Accepted(); got > 3 { // CAPABILITIES and two workers
+				t.Errorf("%d connections for %d refused articles, want at most 3", got, n)
+			}
+		})
+	}
+}
