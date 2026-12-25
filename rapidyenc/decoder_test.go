@@ -486,13 +486,19 @@ func TestRapidyencDecoderFiles(t *testing.T) {
 // RapidyencDecoderFilesTest runs rapidyenc decoder tests on sample files.
 // It reads yEnc encoded files, decodes them, and checks for CRC32 integrity.
 func RapidyencDecoderFilesTest(t *testing.T) (errs []error) {
-	files := []string{
-		"yenc/multipart_test.yenc",
-		"yenc/multipart_test_badcrc.yenc",
-		"yenc/singlepart_test.yenc",
-		"yenc/singlepart_test_badcrc.yenc",
+	files := []struct {
+		fname string
+		size  int
+		crc   uint32 // of the decoded bytes
+		err   error
+	}{
+		{"yenc/multipart_test.yenc", 11250, 0xbfae5c0b, nil},
+		{"yenc/multipart_test_badcrc.yenc", 11250, 0xf6acc027, ErrCrcMismatch},
+		{"yenc/singlepart_test.yenc", 584, 0xded29f4f, nil},
+		{"yenc/singlepart_test_badcrc.yenc", 584, 0x6d04a475, ErrCrcMismatch},
 	}
-	for _, fname := range files {
+	for _, tc := range files {
+		fname := tc.fname
 		t.Logf("\n=== Testing rapidyenc with file: %s ===\n", fname)
 		f, err := os.Open(filepath.Clean(fname))
 		if err != nil {
@@ -547,40 +553,12 @@ func RapidyencDecoderFilesTest(t *testing.T) (errs []error) {
 		}
 		pipeWriter.Close()
 		f.Close()
-		if aerr := <-done; aerr != nil {
-			err = aerr
-			var aBadCrc uint32
-			meta := decoder.Meta()
-			t.Logf("DEBUG Decoder error: '%v' (maybe an expected error, check below)\n", err)
-			expectedCrc := decoder.ExpectedCrc()
-			if expectedCrc != 0 && expectedCrc != meta.Hash {
-
-				// Set aBadCrc based on the file name
-				switch fname {
-				case "yenc/singlepart_test_badcrc.yenc":
-					aBadCrc = 0x6d04a475
-				case "yenc/multipart_test_badcrc.yenc":
-					aBadCrc = 0xf6acc027
-				}
-				if aBadCrc > 0 && aBadCrc != meta.Hash {
-					t.Errorf("WARNING1 rapidyenc: CRC mismatch! expected=%#08x | got meta.Hash=%#08x | wanted aBadCrc=%#08x fname: '%s'\n\n", expectedCrc, meta.Hash, aBadCrc, fname)
-					errs = append(errs, aerr)
-				} else if aBadCrc > 0 && aBadCrc == meta.Hash {
-					t.Logf("rapidyenc OK expected=%#08x | got meta.Hash=%#08x | wanted aBadCrc=%#08x fname: '%s'\n\n", expectedCrc, meta.Hash, aBadCrc, fname)
-				} else if expectedCrc != meta.Hash {
-					t.Logf("WARNING2 rapidyenc: CRC mismatch! expected=%#08x | got meta.Hash=%#08x | wanted aBadCrc=%#08x fname: '%s'\n\n", expectedCrc, meta.Hash, aBadCrc, fname)
-					errs = append(errs, aerr)
-				} else {
-					t.Logf("GOOD CRC matches! aBadCrc=%#08x Name: '%s' fname: '%s'\n", aBadCrc, meta.Name, fname)
-				}
-
-			} else if expectedCrc == 0 {
-				t.Errorf("WARNING rapidyenc: No expected CRC set, cannot verify integrity. fname: '%s'\n", fname)
-				errs = append(errs, aerr)
-			}
-		} else {
-			meta := decoder.Meta()
-			t.Logf("OK Decoded %d bytes, CRC32: %#08x, Name: '%s' fname: '%s'\n", decodedData.Len(), meta.Hash, meta.Name, fname)
+		aerr := <-done
+		meta := decoder.Meta()
+		crc := crc32.ChecksumIEEE(decodedData.Bytes())
+		if !errors.Is(aerr, tc.err) || decodedData.Len() != tc.size || crc != tc.crc || meta.Hash != tc.crc {
+			errs = append(errs, fmt.Errorf("%s: got err=%v size=%d crc=%#08x meta.Hash=%#08x, want err=%v size=%d crc=%#08x",
+				fname, aerr, decodedData.Len(), crc, meta.Hash, tc.err, tc.size, tc.crc))
 		}
 		ReleaseDecoder(decoder)
 	} // end for range files
