@@ -43,6 +43,7 @@ func yencMergeDir(t *gotesting.T, name string, nums []int, before map[string]str
 	}
 	var result string
 	s.YencMerge(&result)
+	<-core_chan // the merge goroutine gives its slot back after YencMerge has returned
 	got := make(map[string]string)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
