@@ -310,6 +310,9 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 		dlog(always, "ERROR unable to load providerfile '%s' err='%v'", cfg.opt.ProvFile, err)
 		return err
 	}
+	if !s.proxy && len(s.providerList) == 0 {
+		return fmt.Errorf("error LaunchSession: no usable provider in '%s': all are disabled or have no MaxConns", cfg.opt.ProvFile)
+	}
 	totalMaxConns := 0
 	for _, provider := range s.providerList {
 		totalMaxConns += provider.MaxConns

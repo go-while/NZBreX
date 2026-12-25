@@ -114,3 +114,13 @@ func TestE2EUnreachableProviderFails(t *gotesting.T) {
 		t.Fatal("job.nzb was not filed within 60s")
 	})
 }
+
+// Without a usable provider every article counted as present everywhere.
+func TestE2ENoUsableProviderFails(t *gotesting.T) {
+	dir := t.TempDir()
+	e2eWriteNZB(t, filepath.Join(dir, "job.nzb"), e2eFiles())
+	e2eFails(t, dir, []e2eProvider{
+		{Name: "disabled", Host: "127.0.0.1", Port: 1, MaxConns: 1},
+		{Name: "noconns", Host: "127.0.0.1", Port: 1, Enabled: true},
+	}, "no usable provider")
+}
