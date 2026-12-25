@@ -29,3 +29,20 @@ func TestLeftoverArgsError(t *gotesting.T) {
 		}
 	}
 }
+
+// Without -crc32 nothing is decoded: -yencout and -yencmerge used to be switched off silently.
+func TestYencOutputNeedsCrc32(t *gotesting.T) {
+	for _, c := range []struct {
+		opt CFG
+		ok  bool
+	}{
+		{CFG{}, true},
+		{CFG{YencCRC: true, YencWrite: true, YencMerge: true}, true},
+		{CFG{YencWrite: true}, false},
+		{CFG{YencMerge: true}, false},
+	} {
+		if err := yencOutputError(&c.opt); (err == nil) != c.ok {
+			t.Errorf("crc32=%t yencout=%t yencmerge=%t: err=%v, want ok=%v", c.opt.YencCRC, c.opt.YencWrite, c.opt.YencMerge, err, c.ok)
+		}
+	}
+}

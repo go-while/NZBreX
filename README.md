@@ -195,8 +195,8 @@ Run with the following arguments:
 - `-version` print app version
 - `-benchmark` measure how fast this machine decodes yEnc and exit: go-yenc-simd with every CPU kernel it can use, and in the rapidyenc build also the C decoder (`-benchtime` sets the time per value, default 1s)
 - `-yenccpu` limit parallel decoding with -crc32=true (default: 8)
-- `-yencout` [true|false] write yenc parts to cache (needs -cd)
-- `-yencmerge` [true|false] merge yenc parts into target files
+- `-yencout` [true|false] write yenc parts to cache (needs -cd and -crc32)
+- `-yencmerge` [true|false] merge yenc parts into target files (needs -cd and -crc32)
 - `-yencdelparts` [true|false] delete .part.N.yenc files after merge (only with -yencmerge)
 - `-rapidyencbufsize` "set only if you know what you do! (default: 4K) (experimental/testing)"
 - `-doublecheckrapidyenccrc` "[true|false] (experimental/testing)"
