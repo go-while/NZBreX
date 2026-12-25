@@ -166,6 +166,7 @@ func mergeNewPasswdFiles(filename string) {
 				return
 			}
 			log.Printf("Imported new user(s) from %s into %s", newfile, filename)
+			f.Close() // Windows can't remove an open file: it was imported again at every reload
 			os.Remove(newfile)
 		}()
 	}
