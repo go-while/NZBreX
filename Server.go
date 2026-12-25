@@ -441,7 +441,10 @@ func (ps *ProxySession) handleArticleCommand(command string, args []string) {
 	checkedProviderGroups := make(map[string]bool)
 loopProvider:
 	for _, provider := range ProxyParent.providerList {
-		if provider.NoDownload || (byNumber && !provider.Newsreader) {
+		if byNumber && provider != ps.selectedProvider {
+			continue loopProvider // another provider has another article under this number
+		}
+		if provider.NoDownload {
 			response = notFound
 			continue loopProvider
 		}

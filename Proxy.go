@@ -327,6 +327,14 @@ func (ps *ProxySession) readerProviders() []*Provider {
 	return out
 }
 
+// unselectProvider lets the next command try every provider again. Not with a
+// group selected: its article numbers belong to the provider that answered GROUP.
+func (ps *ProxySession) unselectProvider() {
+	if ps.Group == "" {
+		ps.selectedProvider = nil
+	}
+}
+
 // selectGroup sends GROUP ps.Group on connitem. ok false: the conn was handled
 // (closed, or parked with the client answered). answered: the client got a reply.
 func (ps *ProxySession) selectGroup(provider *Provider, connitem *ConnItem) (ok, answered bool) {
@@ -378,7 +386,7 @@ func (ps *ProxySession) handleGroupCommand(args []string) {
 		break
 	}
 	if group == nil {
-		ps.selectedProvider = nil
+		ps.unselectProvider()
 		ps.reply("411 No such newsgroup")
 		return
 	}
@@ -423,7 +431,7 @@ func (ps *ProxySession) handleListCommand(args []string) {
 		}
 		return
 	}
-	ps.selectedProvider = nil
+	ps.unselectProvider()
 	ps.reply("503 No providers available for LIST command")
 }
 
@@ -490,7 +498,6 @@ func (ps *ProxySession) handleXOverCommand(args []string, isXOVER bool) {
 		}
 		return
 	}
-	ps.selectedProvider = nil
 	ps.reply("503 No providers have the selected group")
 }
 
@@ -556,7 +563,7 @@ func (ps *ProxySession) handleXHdrCommand(args []string, isXHDR bool) {
 		}
 		return
 	}
-	ps.selectedProvider = nil
+	ps.unselectProvider()
 	ps.reply("503 No providers have the selected group or article")
 }
 
@@ -620,6 +627,5 @@ func (ps *ProxySession) handleNextOrLastCommand(isNext bool) {
 		ps.reply("%d %s", code, msg) // 421 no next, 422 no previous, ...
 		return
 	}
-	ps.selectedProvider = nil
 	ps.reply("503 No providers have the selected group")
 }

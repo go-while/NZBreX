@@ -266,3 +266,55 @@ func TestProxyUnexpectedSuccessCodeClosesConn(t *gotesting.T) {
 		}
 	}
 }
+
+// Article numbers are local to a provider: a number is asked only at the one
+// that answered GROUP, also after a failure there (b's articles used to be sent).
+func TestProxyNumbersStayAtTheSelectedProvider(t *gotesting.T) {
+	a := proxyUpstream(t, "a", map[string]string{
+		"GROUP alt.t":  "211 3 4 6 alt.t",
+		"GROUP alt.no": "411 no such group",
+		"ARTICLE 5":    "423 no such number",
+		"STAT 5":       "423 no such number",
+		"STAT 6":       "223 6 <six@a>",
+		"HEAD 4":       "", // drops the connection, as for the next ones
+		"STAT 4":       "",
+		"OVER 4":       "",
+		"HDR Lines 4":  "",
+		"LIST":         "",
+	})
+	b := proxyUpstream(t, "b", map[string]string{
+		"GROUP alt.t":  "211 9 1 9 alt.t",
+		"GROUP alt.no": "411 no such group",
+		"ARTICLE 5":    "220 5 <other@b>\nMessage-ID: <other@b>\n\ntext\n.",
+		"HEAD 4":       "221 4 <other@b>\nMessage-ID: <other@b>\n.",
+		"STAT 4":       "223 4 <other@b>",
+		"STAT 5":       "223 5 <other@b>",
+		"NEXT":         "223 5 <other@b>",
+		"OVER 4":       "224 overview\n4\tother\n.",
+		"HDR Lines 4":  "225 headers\n4 1\n.",
+		"LIST":         "215 list\n.",
+	})
+	cmd := proxySession(t, a, b)
+	for _, step := range []struct{ line, want string }{
+		{"GROUP alt.t", "211 3 4 6 alt.t"},
+		{"ARTICLE 5", "423"},
+		{"STAT 5", "423"},
+		{"HEAD 4", "503"},
+		// twice: the first failure used to drop the selected provider
+		{"OVER 4", "503"},
+		{"OVER 4", "503"},
+		{"HDR Lines 4", "503"},
+		{"HDR Lines 4", "503"},
+		{"NEXT", "503"},
+		{"NEXT", "503"},
+		{"LIST", "503"},
+		{"OVER 4", "503"},
+		{"GROUP alt.no", "411"},
+		{"OVER 4", "503"},
+		{"STAT 6", "223 6 <six@a>"},
+	} {
+		if got := cmd(step.line); !strings.HasPrefix(got, step.want) {
+			t.Errorf("%s: got %q, want %s", step.line, got, step.want)
+		}
+	}
+}
