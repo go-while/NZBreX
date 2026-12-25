@@ -25,6 +25,7 @@ var (
 
 const (
 	webAuthCacheTTL   = 5 * time.Minute // a verified user|password pair skips bcrypt this long
+	webAuthKnownTTL   = 24 * time.Hour  // this long after that the pair still gets a check while its address is blocked
 	webAuthMaxChecks  = 4               // concurrent bcrypt comparisons
 	webRequestHeader  = "X-NZBreX-Request"
 	webMaxUploadBytes = 128 << 20 // one NZB upload, multipart overhead included
@@ -135,17 +136,18 @@ func (a *webAuth) check(user, pass string) bool {
 	a.mu.Unlock()
 	_, ok := verifyUser(users, user, pass)
 	<-a.checks
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if !ok {
+		delete(a.cache, key) // not known any more (the account expired)
 		return false
 	}
-	a.mu.Lock()
 	for k, exp := range a.cache {
-		if now.After(exp) {
+		if now.Sub(exp) > webAuthKnownTTL {
 			delete(a.cache, k)
 		}
 	}
 	a.cache[key] = now.Add(webAuthCacheTTL)
-	a.mu.Unlock()
 	return true
 }
 
@@ -156,6 +158,16 @@ func (a *webAuth) cached(user, pass string) bool {
 	defer a.mu.Unlock()
 	exp, ok := a.cache[key]
 	return ok && time.Now().Before(exp)
+}
+
+// known reports whether user and password passed a check within
+// webAuthCacheTTL + webAuthKnownTTL and the passwd file has not changed since.
+func (a *webAuth) known(user, pass string) bool {
+	key := authCacheKey(user, pass)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	exp, ok := a.cache[key]
+	return ok && time.Since(exp) < webAuthKnownTTL
 }
 
 // blockedFor returns how long ip is still blocked after too many failed logins (0: not).
@@ -189,11 +201,14 @@ func (a *webAuth) loginFailed(ip string, now time.Time) bool {
 	return false
 }
 
-// loginOK forgets ip's failed logins.
+// loginOK forgets ip's failed logins. It does not lift a block: a known login
+// that passes one must not give the others behind ip new guesses.
 func (a *webAuth) loginOK(ip string) {
 	a.mu.Lock()
-	delete(a.fails, ip)
-	a.mu.Unlock()
+	defer a.mu.Unlock()
+	if f := a.fails[ip]; f != nil && time.Now().After(f.blockedUntil) {
+		delete(a.fails, ip)
+	}
 }
 
 // pruneFails makes room in the failed-login table. First records that are
@@ -220,8 +235,8 @@ func (a *webAuth) pruneFails(now time.Time) {
 
 // middleware asks for basic auth on every request, and limits failed logins
 // per client address (brute force): blocked addresses get 429 without a
-// bcrypt check. Credentials already verified (cached) still pass, so other
-// users behind the same address, e.g. a reverse proxy, keep working.
+// bcrypt check. Credentials already verified (cached or known) still pass, so
+// other users behind the same address, e.g. a reverse proxy, keep working.
 func (a *webAuth) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, pass, ok := r.BasicAuth()
@@ -230,7 +245,7 @@ func (a *webAuth) middleware(next http.Handler) http.Handler {
 			return
 		}
 		ip, now := peerIP(r), time.Now()
-		if wait := a.blockedFor(ip, now); wait > 0 {
+		if wait := a.blockedFor(ip, now); wait > 0 && !(ok && a.known(user, pass)) {
 			w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))
 			writeJSON(w, http.StatusTooManyRequests, H{"error": "too many failed logins, try again later"})
 			return

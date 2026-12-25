@@ -127,9 +127,10 @@ your provider accounts.
 
 After 10 failed logins within 10 minutes, a client address gets `429 Too Many
 Requests` (with `Retry-After`) for 10 minutes, without a password check. A
-successful login resets the count, and logins that already succeeded keep
-working during a block, so other users behind the same address (e.g. a
-reverse proxy) aren't locked out.
+successful login resets the count. Logins that succeeded within the last 24
+hours keep working during a block, so users at work behind the same address
+(e.g. a reverse proxy) aren't locked out. A user who has not logged in since
+the server started or since the passwd file last changed has to wait.
 
 User names and passwords need at least 10 characters; `-webadduser 'auto|auto'`
 generates both and prints them. Users added with `-webadduser` (or edits to the

@@ -272,3 +272,59 @@ func TestWebLoginFailTableBounded(t *gotesting.T) {
 		t.Fatalf("%d records kept, cap %d", n, webLoginTrackMax)
 	}
 }
+
+// Behind a reverse proxy every client has the same address: wrong logins of one
+// client locked out the others as soon as their cached check expired.
+func TestWebLoginBlockSparesKnownLogins(t *gotesting.T) {
+	file := filepath.Join(t.TempDir(), "webpasswd")
+	writeWebUser(t, file, "webadmin0001", "secretpass01", 0)
+	writeWebUser(t, file, "webadmin0002", "secretpass02", 0)
+	a, err := newWebAuth(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := webTestServer(t, a)
+	login := func(user, pass string) int { return webLoginFrom(h, "192.0.2.10", user, pass) }
+	checkedAgo := func(d time.Duration) { // webadmin0002's cached check expired d ago
+		a.mu.Lock()
+		a.cache[authCacheKey("webadmin0002", "secretpass02")] = time.Now().Add(-d)
+		a.mu.Unlock()
+	}
+
+	if c := login("webadmin0002", "secretpass02"); c != 200 {
+		t.Fatalf("first login: %d", c)
+	}
+	for i := 0; i < webLoginMaxFails; i++ {
+		login("webadmin0001", "wrongpass001")
+	}
+	checkedAgo(time.Minute)
+	if c := login("webadmin0002", "secretpass02"); c != 200 {
+		t.Errorf("known login from a blocked address: %d, want 200", c)
+	}
+	// that success must not lift the block for the others
+	if c := login("webadmin0001", "secretpass01"); c != 429 {
+		t.Errorf("login never verified before: %d, want 429", c)
+	}
+	checkedAgo(25 * time.Hour)
+	if c := login("webadmin0002", "secretpass02"); c != 429 {
+		t.Errorf("login verified more than a day ago: %d, want 429", c)
+	}
+	// a changed password is checked, not waved through
+	checkedAgo(time.Minute)
+	a.mu.Lock()
+	a.users = map[string]*UserData{}
+	a.mu.Unlock()
+	if c := login("webadmin0002", "secretpass02"); c != 401 {
+		t.Errorf("known login that is not valid any more: %d, want 401", c)
+	}
+}
+
+// webLoginFrom sends one request with a login from ip and returns the status.
+func webLoginFrom(h http.Handler, ip, user, pass string) int {
+	req := httptest.NewRequest("GET", "http://127.0.0.1:11911/api/jobs", nil)
+	req.RemoteAddr = ip + ":40000"
+	req.SetBasicAuth(user, pass)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w.Code
+}
