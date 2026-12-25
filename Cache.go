@@ -75,6 +75,7 @@ func (c *Cache) Add2Cache(item *segmentChanItem) {
 	item.mux.RLock()
 	w := &cacheWrite{item: item, article: item.article}
 	item.mux.RUnlock()
+	GCounter.Incr("cacheQueueCnt") // before the send, see WriteYenc: the divider waits until all are written
 	c.cache_writer_chan <- w
 } // end func c.Add2Cache
 
@@ -168,6 +169,8 @@ func (c *Cache) GoCacheWriter(cid int) {
 		n := c.CacheWriter(w.item, w.article)
 		wrote_bytes += uint64(n)
 		afterCacheWrite(w.item) // gives the mem slot back if the worker left that to us
+		GCounter.Decr("cacheQueueCnt")
+		w.item.s.wakeDivider()
 	}
 } // end func c.GoCacheWriter
 

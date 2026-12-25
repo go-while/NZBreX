@@ -5,7 +5,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	gotesting "testing" // Workers.go declares a const named testing
+	"time"
 
 	"github.com/go-while/NZBreX/yenc"
 	"github.com/go-while/go-loggedrwmutex"
@@ -157,5 +159,37 @@ func TestCacheWriterFreesArticle(t *gotesting.T) {
 		if used, _ := memlim.Usage(); used != 0 || len(item.article) > 0 {
 			t.Errorf("slotFirst=%t: %d slots used, %d lines in memory, want 0", slotFirst, used, len(item.article))
 		}
+	}
+}
+
+// The session goes on until the queued articles are in the cache: with -nzb the
+// process ends after it.
+func TestCacheWriterEndsSession(t *gotesting.T) {
+	c, item, art := testCache(t)
+	cfg.opt.DlAll = true
+	item.checkedOn, item.flagisDL, item.availableOn = 1, true, map[int]bool{0: true}
+	s := &SESSION{
+		mux:           &loggedrwmutex.LoggedSyncRWMutex{Name: "TEST-SESSION"},
+		divWake:       make(chan struct{}, 1),
+		bootedWorkers: 1,
+		providerList:  []*Provider{{Name: "a", Group: "a"}},
+		segmentList:   []*segmentChanItem{item},
+	}
+	item.s = s
+	c.Add2Cache(item)
+	var start, done sync.WaitGroup
+	done.Add(1)
+	quit := make(chan struct{})
+	go func() { s.GoWorkDivider(&start, &done); close(quit) }()
+	select {
+	case <-quit:
+		t.Error("the session ended before the article was written")
+	case <-time.After(6 * time.Second):
+	}
+	runCacheWriter(c)
+	<-quit
+	wantFile(t, art, "line 1\nline 2\n")
+	if s.unfinished != "" {
+		t.Errorf("unfinished=%q, want none", s.unfinished)
 	}
 }
