@@ -296,3 +296,23 @@ func TestStopEndsTricklingReply(t *gotesting.T) {
 		}
 	}
 }
+
+// yencModesAccept wants art, intact yEnc with text around the block, accepted in every mode.
+func yencModesAccept(t *gotesting.T, name string, art []byte) {
+	t.Helper()
+	for _, m := range yencModes() {
+		if code, err := yencModesRead(m, art); err != nil || code != 1 {
+			t.Errorf("mode %s, %s: code=%d err=%v, want accepted", m.name, name, code, err)
+		}
+	}
+}
+
+// Modes 2 and 3 decoded text outside the yEnc block as data: a false bad article.
+func TestYencModesTextAroundBlock(t *gotesting.T) {
+	yencModesSetup(t)
+	good := yencModesArticle(10_000, false)
+	for _, text := range []string{"posted with example", "ends with ="} {
+		yencModesAccept(t, "text before", bytes.Replace(good, []byte("=ybegin "), []byte(text+"\r\n=ybegin "), 1))
+		yencModesAccept(t, "text after", append(bytes.Clone(good[:len(good)-3]), text+"\r\n.\r\n"...))
+	}
+}

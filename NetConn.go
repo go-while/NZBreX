@@ -359,6 +359,7 @@ func readDotLines(connitem *ConnItem, item *segmentChanItem, command string) (co
 	var decoder *yenc.Decoder
 	var parseHeader, ignoreNextContinuedLine, gotYencHeader, gotMultipart, brokenYenc bool // = false, false, false, false
 	var sawYbegin bool                                                                     // a "=ybegin " body line was seen, so the article is yEnc
+	var gotYend bool                                                                       // case 3: the "=yend" line was seen, what follows is no data
 	var notYenc bool                                                                       // no =ybegin: plain text, nothing to check
 	if command == cmdARTICLE || command == cmdHEAD {
 		parseHeader = true
@@ -569,7 +570,9 @@ readlines:
 					ydec = append(ydec, '\n')
 				case 2:
 					// case 2
-					ydat = append(ydat, &line) // as []*string line per line needs less mem allocs
+					if sawYbegin { // text before the yEnc block is no data
+						ydat = append(ydat, &line) // as []*string line per line needs less mem allocs
+					}
 				case 4:
 					// rapidyenc test 4: the decoder expects the NNTP stream and removes
 					// dot-stuffing itself, so the dot taken off above goes back on (without
@@ -585,8 +588,8 @@ readlines:
 					// to the decoder as we read them from the textproto.Conn
 					switch gotYencHeader {
 					case true:
-						if brokenYenc {
-							// if we got a broken yenc, we do not parse yenc lines anymore
+						if brokenYenc || gotYend {
+							// if we got a broken yenc or its last line, we do not parse yenc lines anymore
 							// but we still read the lines to get the rest of the article
 							// because we cant stop reading lines until we hit the final dot (.)
 							continue readlines
@@ -603,6 +606,7 @@ readlines:
 							continue readlines
 						}
 						// we got the yenc header
+						gotYend = strings.HasPrefix(line, "=yend")
 
 						switch async {
 						case true:
