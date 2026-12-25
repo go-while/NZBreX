@@ -261,12 +261,7 @@ func handleConnection(conn net.Conn) {
 func (ps *ProxySession) login(user, password string) bool {
 	conn := ps.Conn
 	time.Sleep(time.Duration(mrand.Intn(128)) * time.Millisecond) // Random delay
-	if !verifyPassword(user, password) {
-		ps.reply("481 Authentication failed")
-		log.Printf("Failed authentication attempt for user '%s' from %s", user, conn.RemoteAddr())
-		return false
-	}
-
+	// before the password check: a new user or password counts for this login
 	proxyMutex.Lock()
 	reload := time.Since(proxyCron) > time.Minute
 	if reload {
@@ -279,12 +274,17 @@ func (ps *ProxySession) login(user, password string) bool {
 			log.Printf("Failed to reload passwd file: %v", err)
 		}
 	}
+	if !verifyPassword(user, password) {
+		ps.reply("481 Authentication failed")
+		log.Printf("Failed authentication attempt for user '%s' from %s", user, conn.RemoteAddr())
+		return false
+	}
 
 	proxyMutex.Lock()
 	defer proxyMutex.Unlock()
 	userData, ok := passwdMap[user]
 	if !ok {
-		// removed by the reload just now
+		// removed just now by the reload of another login
 		ps.reply("481 Authentication failed")
 		return false
 	}
