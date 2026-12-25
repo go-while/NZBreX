@@ -276,7 +276,7 @@ func (ps *ProxySession) login(user, password string) bool {
 	}
 	if !verifyPassword(user, password) {
 		ps.reply("481 Authentication failed")
-		log.Printf("Failed authentication attempt for user '%s' from %s", user, conn.RemoteAddr())
+		log.Printf("Failed authentication attempt for user %s from %s", logQuote(user), conn.RemoteAddr())
 		return false
 	}
 

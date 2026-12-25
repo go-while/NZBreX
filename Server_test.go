@@ -2,7 +2,9 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/tls"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -128,4 +130,20 @@ func TestProxyLoginReplyOutsideLock(t *gotesting.T) {
 	expect(t, r2, "502")
 	send(t, c, "QUIT")
 	expect(t, r, "205")
+}
+
+// The user name of a failed login comes from anyone: no terminal escapes in the log.
+func TestProxyFailedLoginNameIsQuoted(t *gotesting.T) {
+	proxyPasswdFile(t)
+	var buf bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(old)
+	r, _ := startLogin(t, "nobody\x1b[2J01", "wrongpass001")
+	expect(t, r, "481")
+	r.ReadString('\n') // EOF: the log line is written
+	log.SetOutput(old)
+	if s := buf.String(); strings.Contains(s, "\x1b") || !strings.Contains(s, `"nobody\x1b[2J01"`) {
+		t.Errorf("log: %q", s)
+	}
 }
