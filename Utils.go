@@ -93,6 +93,29 @@ nzbfile=&nzbparser.Nzb{Comment:"", Meta:map[string]string{},
 	*
 */
 
+// maxNzbSize limits the unpacked size of an NZB file: the parser holds all of it
+// in memory, and a small .gz can unpack to many GB. 256 MiB is about 2.5 million
+// segments, or 1.8 TB of articles. maxNzbSegments limits their number as well: a
+// session needs over 2 KB for each, and a crafted file fits four times as many.
+var (
+	maxNzbSize     int64 = 256 << 20
+	maxNzbSegments       = 2500000
+)
+
+// nzbLimitReader fails once more than left bytes were read from r.
+type nzbLimitReader struct {
+	r    io.Reader
+	left int64
+}
+
+func (l *nzbLimitReader) Read(p []byte) (int, error) {
+	n, err := l.r.Read(p)
+	if l.left -= int64(n); l.left < 0 {
+		return 0, fmt.Errorf("NZB file too large: more than %d bytes unpacked", maxNzbSize)
+	}
+	return n, err
+}
+
 func loadNzbFile(path string) (*nzbparser.Nzb, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -145,9 +168,12 @@ func loadNzbFile(path string) (*nzbparser.Nzb, error) {
 		parsedReader = f
 	}
 
-	nzbfile, err := nzbparser.Parse(parsedReader)
+	nzbfile, err := nzbparser.Parse(&nzbLimitReader{r: parsedReader, left: maxNzbSize})
 	if err != nil {
 		return nil, err
+	}
+	if nzbfile.Segments > maxNzbSegments {
+		return nil, fmt.Errorf("NZB file too large: %d segments, the limit is %d", nzbfile.Segments, maxNzbSegments)
 	}
 	return nzbfile, nil
 } // end func loadNzbFile
