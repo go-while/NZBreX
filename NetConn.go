@@ -526,6 +526,10 @@ readlines:
 				msgid = strings.TrimSpace(line[11:])
 			}
 
+			if !proxy && (headerIs(line, "Date:") || headerIs(line, "Path:")) {
+				ignoreNextContinuedLine = true // new ones are added above, whatever -cleanhdr says
+				continue readlines
+			}
 			if cfg.opt.CleanHeaders && !proxy {
 				// ignore headers from cleanHeader slice. Only for re-uploads: the proxy
 				// relays articles unchanged (stripping broke signatures over those headers).

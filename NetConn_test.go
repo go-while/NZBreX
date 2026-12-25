@@ -362,3 +362,20 @@ func TestCleanHeadersIgnoresCase(t *gotesting.T) {
 	_, item := readAs(yencMode{}, 0, "NNTP-Posting-Host: h\r\n\tfolded\r\ndate: old\r\nPATH: p\r\nx: kept\r\nMessage-ID: <a@b>\r\nSubject: s\r\n folded\r\n\r\ndate: body\r\n.\r\n")
 	checkSent(t, "other spellings", item.article, "x: kept\nMessage-ID: <a@b>\nSubject: s\n folded\nDate: NOW\nPath: not-for-mail\n\ndate: body\n.\n")
 }
+
+// Without -cleanhdr, or with a list that has no "Path:", an upload had two of them.
+func TestUploadHasOneDateAndPath(t *gotesting.T) {
+	yencModesSetup(t)
+	old := cleanHeader
+	defer func() { cleanHeader = old }()
+	art := "Date: old\r\nPath: a!b\r\n !c\r\nX-Foo: 1\r\nMessage-ID: <a@b>\r\n\r\nhello\r\n.\r\n"
+	want := "Message-ID: <a@b>\nDate: NOW\nPath: not-for-mail\n\nhello\n.\n"
+
+	cfg.opt.CleanHeaders = false
+	_, item := readAs(yencMode{}, 0, art)
+	checkSent(t, "-cleanhdr=false", item.article, "X-Foo: 1\n"+want)
+
+	cfg.opt.CleanHeaders, cleanHeader = true, []string{"X-", "Date:"}
+	_, item = readAs(yencMode{}, 0, art)
+	checkSent(t, "no Path: in the list", item.article, want)
+}
