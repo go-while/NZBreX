@@ -156,6 +156,7 @@ The Windows executable will be statically linked and only depend on core Windows
 Run with the following arguments:
 
 - You can use single `-` or double `--` for flags.
+- Boolean flags need `=` for a value: `-verbose=false`. `-verbose false` is refused.
 - `-help` prints the latest help with all arguments and info texts.
 
 **Main flags:**

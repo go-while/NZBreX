@@ -109,7 +109,15 @@ func ParseFlags() {
 	//flag.BoolVar(&cfg.opt.Bar, "bar", false, "show progress bars")  // FIXME TODO
 	//flag.BoolVar(&cfg.opt.Colors, "colors", false, "adds colors to s")  // FIXME TODO
 	//flag.StringVar(&configfile, "configfile", "config.json", "use this config file") // FIXME TODO
+	flag.Usage = func() {
+		fmt.Fprintf(flag.CommandLine.Output(), "Usage of %s (boolean flags need '=' for a value, e.g. -verbose=false):\n", os.Args[0])
+		flag.PrintDefaults()
+	}
 	flag.Parse()
+	if err := leftoverArgsError(flag.Args()); err != nil {
+		dlog(always, "ERROR: %v", err)
+		os.Exit(1)
+	}
 
 	if version {
 		fmt.Printf("%s version: [%s]\n", appName, appVersion)
@@ -528,6 +536,15 @@ func setupCoreLimiters() {
 		async_core_chan <- struct{}{}
 	}
 	dlog(cfg.opt.Verbose, "core_chan=%d async_core_chan=%d", cfg.opt.YencCpu, cfg.opt.YencAsyncCpu)
+}
+
+// leftoverArgsError rejects arguments that belong to no flag. The flag package stops
+// at the first one: '-verbose false -checkonly' sets verbose and drops -checkonly.
+func leftoverArgsError(args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	return fmt.Errorf("unexpected argument %q: it and everything after it would be ignored. Boolean flags need '=' for a value, e.g. -verbose=false", args[0])
 }
 
 // startupModeError rejects mode combinations that don't work (D3). Exactly one
