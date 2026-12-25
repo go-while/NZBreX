@@ -75,6 +75,7 @@ func main() {
 	//colors := new(cmpb.BarColors)
 	ParseFlags()
 
+	exitCode := 0
 	wg := new(sync.WaitGroup)
 	thisProcessor := &PROCESSOR{}
 	go GoMutexStatus()
@@ -125,26 +126,17 @@ func main() {
 		s := thisProcessor.newBaseSession("WEBSESSION")
 		// /api/stats lists its providers while no job runs
 		webBaseSession.Store(s)
-		wg.Add(1) // waitSession
-		go func(wg *sync.WaitGroup) {
-			if err := thisProcessor.LaunchSession(s, "", wg); err != nil {
-				dlog(always, "ERROR NewProcessor Boot Web Server: err='%v'", err)
-				os.Exit(1)
-			}
-		}(wg)
-		dlog(cfg.opt.Debug, "main: wg.Wait()")
-		wg.Wait()
+		// blocks until the shutdown. Not in a goroutine: main could exit with 0 before it saw the error
+		if err := thisProcessor.LaunchSession(s, "", nil); err != nil {
+			dlog(always, "ERROR NewProcessor Boot Web Server: err='%v'", err)
+			os.Exit(1)
+		}
 	} else if cfg.opt.NzbDir == "" && nzbfile != "" {
-		wg.Add(1) // waitSession
-		go func(nzbfile string, wg *sync.WaitGroup) {
-			dlog(cfg.opt.Debug, "pre:thisProcessor.LaunchSession: nzbfile='%s'", nzbfile)
-			if err := thisProcessor.LaunchSession(nil, nzbfile, wg); err != nil {
-				dlog(always, "ERROR NewProcessor.LaunchSession: nzbfile='%s' err='%v'", nzbfile, err)
-				os.Exit(1)
-			}
-		}(nzbfile, wg)
-		dlog(cfg.opt.Debug, "main: wg.Wait()")
-		wg.Wait()
+		dlog(cfg.opt.Debug, "pre:thisProcessor.LaunchSession: nzbfile='%s'", nzbfile)
+		if err := thisProcessor.LaunchSession(nil, nzbfile, nil); err != nil {
+			dlog(always, "ERROR NewProcessor.LaunchSession: nzbfile='%s' err='%v'", nzbfile, err)
+			exitCode = 1 // not os.Exit here: -prof still has to write its profile
+		}
 	}
 
 	if runProf {
@@ -154,5 +146,5 @@ func main() {
 	}
 	fmt.Printf("%s runtime: %.0f sec (booted: %s)\n", os.Args[0], time.Since(booted).Seconds(), booted.Format(time.RFC3339))
 	/* TODO: print total processed segments, uploaded segments, downloaded segments, etc. */
-	os.Exit(0)
+	os.Exit(exitCode)
 } // end func main
