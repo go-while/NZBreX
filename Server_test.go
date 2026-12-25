@@ -99,3 +99,33 @@ func TestProxyLoginUsesChangedPasswdFile(t *gotesting.T) {
 	try("oldreader01", "oldpassword1", "481")
 	try("oldreader01", "newpassword2", "281")
 }
+
+// The answer to a login was written with proxyMutex held: a client that didn't
+// read it blocked every other login.
+func TestProxyLoginReplyOutsideLock(t *gotesting.T) {
+	file := proxyPasswdFile(t)
+	addProxyUser(t, file, "slowreader1", "somepassword")
+	if err := loadPasswdFile(file); err != nil {
+		t.Fatal(err)
+	}
+	r, c := startLogin(t, "slowreader1", "somepassword") // a pipe: the 281 blocks until it is read
+	loggedIn := make(chan struct{})
+	go func() {
+		for n := 0; n == 0; time.Sleep(10 * time.Millisecond) {
+			proxyMutex.RLock()
+			n = CountConns["slowreader1"]
+			proxyMutex.RUnlock()
+		}
+		close(loggedIn)
+	}()
+	select {
+	case <-loggedIn:
+	case <-time.After(5 * time.Second):
+		t.Fatal("proxyMutex is held while the client does not read the login reply")
+	}
+	expect(t, r, "281 Welcome to NZBreX Proxy! Your conns: 1/1.")
+	r2, _ := startLogin(t, "slowreader1", "somepassword")
+	expect(t, r2, "502")
+	send(t, c, "QUIT")
+	expect(t, r, "205")
+}

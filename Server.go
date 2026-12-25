@@ -280,34 +280,40 @@ func (ps *ProxySession) login(user, password string) bool {
 		return false
 	}
 
+	// the replies are written after the unlock: a client that doesn't read must not block other logins
 	proxyMutex.Lock()
-	defer proxyMutex.Unlock()
 	userData, ok := passwdMap[user]
+	conns := CountConns[user]
 	if !ok {
+		proxyMutex.Unlock()
 		// removed just now by the reload of another login
 		ps.reply("481 Authentication failed")
 		return false
 	}
 	if userData.ExpireAt > 0 && time.Now().Unix() > userData.ExpireAt {
+		proxyMutex.Unlock()
 		ps.reply("481 Authentication failed (account expired)")
 		log.Printf("Authentication failed for user '%s' from %s: account expired (ExpireAt: %d, Current: %d)", user, conn.RemoteAddr(), userData.ExpireAt, time.Now().Unix())
 		return false
 	}
-	if userData.MaxConns > 0 && CountConns[user] >= userData.MaxConns {
+	if userData.MaxConns > 0 && conns >= userData.MaxConns {
+		proxyMutex.Unlock()
 		ps.reply("502 Too many connections for this user")
-		log.Printf("Connection denied for user '%s' from %s: too many connections (current: %d, max: %d)", user, conn.RemoteAddr(), CountConns[user], userData.MaxConns)
+		log.Printf("Connection denied for user '%s' from %s: too many connections (current: %d, max: %d)", user, conn.RemoteAddr(), conns, userData.MaxConns)
 		return false
 	}
-	CountConns[user]++
+	conns++
+	CountConns[user] = conns
 	CID++
 	ps.id = CID
+	proxyMutex.Unlock()
 	ps.Authed = true
 	ps.Username = user
 	ps.ExpireAt = userData.ExpireAt
 	ps.Cron = ps.ConnectedAt
 	ps.reply("281 Welcome to NZBreX Proxy! Your conns: %d/%d. Exp: '%v'",
-		CountConns[user], userData.MaxConns, time.Unix(userData.ExpireAt, 0).Format(time.RFC1123Z))
-	dlog(cfg.opt.Debug, "User '%s' authenticated. Active connections for user: %d/%d", user, CountConns[user], userData.MaxConns)
+		conns, userData.MaxConns, time.Unix(userData.ExpireAt, 0).Format(time.RFC1123Z))
+	dlog(cfg.opt.Debug, "User '%s' authenticated. Active connections for user: %d/%d", user, conns, userData.MaxConns)
 	return true
 }
 
