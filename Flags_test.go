@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"os"
 	gotesting "testing" // Workers.go declares a const named testing
 )
 
@@ -60,5 +61,31 @@ func TestParseProxyMaxConns(t *gotesting.T) {
 		if got, err := parseProxyMaxConns(c.in); got != c.want || (err == nil) != c.ok {
 			t.Errorf("%q: got %d, err=%v; want %d, ok=%v", c.in, got, err, c.want, c.ok)
 		}
+	}
+}
+
+// -testrapidyenc must not pass when it tested nothing or missed a bad CRC.
+func TestRapidyencFilesTestReportsFailures(t *gotesting.T) {
+	if errs := rapidyencDecoderFilesTest(); len(errs) != 0 {
+		t.Fatalf("in the source tree: %v", errs)
+	}
+	good, err := os.ReadFile("yenc/singlepart_test.yenc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	if errs := rapidyencDecoderFilesTest(); len(errs) != 4 {
+		t.Errorf("without the 4 test files: want 4 errors, got %v", errs)
+	}
+	if err := os.Mkdir("yenc", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"singlepart_test", "multipart_test", "singlepart_test_badcrc", "multipart_test_badcrc"} {
+		if err := os.WriteFile("yenc/"+name+".yenc", good, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if errs := rapidyencDecoderFilesTest(); len(errs) != 2 {
+		t.Errorf("both _badcrc files decode without an error: want 2 errors, got %v", errs)
 	}
 }

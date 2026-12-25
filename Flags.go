@@ -399,6 +399,7 @@ func rapidyencDecoderFilesTest() (errs []error) {
 		f, err := os.Open(filepath.Clean(fname))
 		if err != nil {
 			dlog(always, "Failed to open %s: %v\n", fname, err)
+			errs = append(errs, err) // not tested is not passed
 			continue
 		}
 
@@ -482,6 +483,9 @@ func rapidyencDecoderFilesTest() (errs []error) {
 		} else {
 			meta := decoder.Meta()
 			dlog(always, "OK Decoded %d bytes, CRC32: %#08x, Name: '%s' fname: '%s'\n", decodedData.Len(), meta.Hash, meta.Name, fname)
+			if strings.HasSuffix(fname, "_badcrc.yenc") {
+				errs = append(errs, fmt.Errorf("%s: the bad CRC was not detected", fname))
+			}
 		}
 		rapidyenc.ReleaseDecoder(decoder)
 	} // end for range files
