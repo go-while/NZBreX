@@ -314,3 +314,40 @@ func TestConnectLimitsParallelDials(t *gotesting.T) {
 		t.Errorf("6 connects with 2 at a time took %v, want 3 rounds of ~100 ms", took)
 	}
 }
+
+// closedAddr returns an address that refuses connections.
+func closedAddr(t *gotesting.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().String()
+}
+
+// pipeItem returns an established conn of c; the caller counts it in openConns.
+func pipeItem(t *gotesting.T, c *ConnPool) *ConnItem {
+	a, b := net.Pipe()
+	t.Cleanup(func() { a.Close(); b.Close() })
+	return &ConnItem{c: c, conn: a, srvtp: textproto.NewConn(a)}
+}
+
+// An idle conn past DefaultConnExpire is closed and dialled anew. When that dial
+// failed, its error came back together with the next good conn from the pool:
+// callers dropped the conn and its slot was lost.
+func TestGetConnFailedRedialKeepsNextConn(t *gotesting.T) {
+	c := testPool(t, closedAddr(t))
+	c.provider.MaxConns, c.openConns, c.pool = 2, 2, make(chan *ConnItem, 2)
+	old, fresh := pipeItem(t, c), pipeItem(t, c)
+	old.parktime = time.Now().Add(-DefaultConnExpire - 5*time.Second)
+	fresh.parktime = time.Now()
+	c.pool <- old
+	c.pool <- fresh
+	if got, err := c.GetConn(); err != nil || got != fresh {
+		t.Fatalf("want the second conn and no error, got same=%v err=%v", got == fresh, err)
+	}
+	if open, _ := c.GetStats(); open != 1 {
+		t.Errorf("openConns: want 1, got %d", open)
+	}
+}

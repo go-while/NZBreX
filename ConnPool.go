@@ -501,10 +501,12 @@ getConnFromPool:
 
 					dlog(always, "INFO ConnPool GetConn: got long idle=(%d ms) '%s', close and get NewConn", time.Since(connitem.parktime).Milliseconds(), c.provider.Name)
 					c.CloseConn(connitem, nil)
-					connitem, err = c.NewConn()
-					if err != nil || connitem == nil || connitem.conn == nil {
+					// not into the named results: a later pass would return its conn with this err
+					newconnitem, nerr := c.NewConn()
+					if nerr != nil || newconnitem == nil || newconnitem.conn == nil {
 						continue getConnFromPool
 					}
+					connitem = newconnitem
 					// extend the read deadline of the new connection
 				}
 
@@ -516,7 +518,7 @@ getConnFromPool:
 
 			GCounter.Incr("TOTAL_GetConns")
 			dlog(cfg.opt.DebugConnPool, "GetConn got one from pool '%s' took='%v'", c.provider.Name, time.Since(start))
-			return
+			return connitem, nil
 
 		default:
 			// chan ran empty: no idle conn in pool
@@ -550,7 +552,7 @@ getConnFromPool:
 				}
 				GCounter.Incr("TOTAL_GetConns")
 				dlog(cfg.opt.DebugConnPool, "ConnPool GetConn: released, got connid=%d age=(%v) %s: waited='%v'", connitem.connid, time.Since(connitem.parktime), c.provider.Name, time.Since(waiting))
-				return
+				return connitem, nil
 			}
 			dlog(cfg.opt.DebugConnPool, "ConnPool GetConn: try to open a new connection '%s' openConns=%d provider.MaxConns=%d", c.provider.Name, c.openConns, c.provider.MaxConns)
 			c.mux.RUnlock() // mutex c458
