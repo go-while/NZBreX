@@ -568,6 +568,12 @@ func (s *SESSION) GoWorker(wid int, provider *Provider, waitWorker *sync.WaitGro
 				speedInKBytes := (float64(item.size) / 1024) / float64(time.Since(StartReUps).Seconds())
 				dlog(cfg.opt.DebugWorker && cfg.opt.BUG, "ReupsRoutine: finished item (wid=%d) seg.Id='%s' @ '%s' took='%v' speedInKBytes=%.2f", wid, item.segment.ID, provider.Name, time.Since(StartReUps), speedInKBytes)
 
+				item.mux.RLock()
+				kept := len(item.article) > 0 // refused here, but another group or a retry still needs it
+				item.mux.RUnlock()
+				if kept {
+					continue forGoReupsRoutine // the mem slot stays with the article, as on an error above
+				}
 				memlim.MemReturn("UR", item) // memfree GoReupsRoutine on success
 				// back to top
 			} // end select
@@ -1241,6 +1247,7 @@ forever:
 				var nNoUp, nInRetry uint64
 				var a1err error
 				pushedUp, nNoUp, nInRetry, a1err = s.pushUP(allowUp, item)
+				inretry += nInRetry // it comes with an error; a pending retry must hold off the force quit
 				if a1err != nil {
 					dlog(cfg.opt.DebugWorker, "ERROR pushUP err='%v' (seg.Id='%s')", a1err, item.segment.ID)
 					continue forsegmentList
@@ -1250,7 +1257,6 @@ forever:
 					dlog(cfg.opt.DebugWorker, " | [DV] PUSHEDup seg.Id='%s' pushedUp=%t inup=%d", item.segment.ID, pushedUp, inup)
 				}
 				noup += nNoUp
-				inretry += nInRetry
 			}
 
 			if !pushedUp && allowDl {

@@ -419,10 +419,16 @@ func (s *SESSION) GoReupsRoutine(wid int, provider *Provider, item *segmentChanI
 		switch code {
 		case 240:
 			uploaded = true
+		case 440, 441:
+			// refused with a complete reply: the conn stays usable
+			dlog(always, "GoReupsRoutine: CMD_POST refused seg.Id='%s' @ '%s'#'%s' code=%d msg='%s'", item.segment.ID, provider.Name, provider.Group, code, msg)
+			unwanted = true
 		default:
+			// The reply (400 idle timeout, 480, 502, ...) does not judge the article:
+			// keep it, the error path below closes the conn and schedules a retry.
 			dlog(always, "ERROR in GoReupsRoutine: CMD_POST seg.Id='%s' @ '%s'#'%s' err='%v'", item.segment.ID, provider.Name, provider.Group, err)
 			err = fmt.Errorf("error in GoReupsRoutine: CMD_POST seg.Id='%s' @ '%s'#'%s' code=%d msg='%s' err='%v'", item.segment.ID, provider.Name, provider.Group, code, msg, err)
-			unwanted = true
+			freemem = false
 		}
 
 	case 2:
@@ -441,14 +447,15 @@ func (s *SESSION) GoReupsRoutine(wid int, provider *Provider, item *segmentChanI
 			retry = true
 			err = nil
 			// pass
-		case 437:
+		case 435, 437:
 			unwanted = true
 			err = nil
 			// pass
 		default:
+			// does not judge the article, see POST
 			dlog(always, "ERROR in GoReupsRoutine: CMD_IHAVE seg.Id='%s' @ '%s'#'%s' code=%d msg='%s' err='%v'", item.segment.ID, provider.Name, provider.Group, code, msg, err)
 			err = fmt.Errorf("error in GoReupsRoutine: CMD_IHAVE seg.Id='%s' @ '%s'#'%s' code=%d msg='%s' err='%v'", item.segment.ID, provider.Name, provider.Group, code, msg, err)
-			unwanted = true
+			freemem = false
 		}
 	} // end switch cmd
 
@@ -522,14 +529,24 @@ func (s *SESSION) GoReupsRoutine(wid int, provider *Provider, item *segmentChanI
 	} else if retry {
 
 		dlog(always, "Flag Retry seg.Id='%s' @ '%s'", item.segment.ID, provider.Name)
+		freemem = false // the retry needs the article
 		item.mux.Lock()
+		item.fails++
 		item.retryIn = time.Now().Unix() + 15
-		item.retryOn[provider.id] = true
+		for pid, prov := range s.providerList {
+			if prov.Group != provider.Group {
+				continue
+			}
+			if item.fails < maxItemFails {
+				item.retryOn[pid] = true
+			} else {
+				item.errorOn[pid] = true // give up there: a server may answer 436 for ever
+			}
+		}
 		item.flaginUP = false
 		item.mux.Unlock()
 		//GCounter.Decr("upQueueCnt") // DISABLED
 		//GCounter.Decr("TOTAL_upQueueCnt") // DISABLED
-		//freemem = true //REVIEW: should we clear memory here? maybe not, because we want to retry this item later!
 	}
 
 	if freemem {

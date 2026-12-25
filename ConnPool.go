@@ -922,7 +922,7 @@ func GetNewSharedConnChannel(wid int, provider *Provider) (sharedCC chan *ConnIt
 		return nil, err
 	}
 	sharedCC = make(chan *ConnItem, 1) // shares 1 connection between goroutines
-	sharedCC <- connitem
+	SharedConnReturn(sharedCC, connitem, provider)
 	return sharedCC, nil
 }
 
@@ -958,6 +958,10 @@ func SharedConnGet(sharedCC chan *ConnItem, provider *Provider) (connitem *ConnI
 			// but the .conn is nil
 			dlog(always, "ERROR SharedConnGet: .conn is nil aconnitem='%#v' provider='%s'", aconnitem, provider.Name)
 			needNewConn = true
+		} else if !aconnitem.parktime.IsZero() && time.Since(aconnitem.parktime) > DefaultConnExpire {
+			// unused for so long that the server may have closed it: take a new one, as GetConn does
+			provider.ConnPool.CloseConn(aconnitem, nil) // nil: the token stays with us
+			needNewConn = true
 		}
 	}
 	if !needNewConn && aconnitem != nil && aconnitem.conn != nil {
@@ -990,7 +994,10 @@ func SharedConnGet(sharedCC chan *ConnItem, provider *Provider) (connitem *ConnI
 // It is important to return the connection to the shared channel so that other goroutines can use it.
 func SharedConnReturn(sharedCC chan *ConnItem, connitem *ConnItem, provider *Provider) {
 	provider.ConnPool.ExtendConn(connitem) // SharedConnReturn
-	sharedCC <- connitem                   // put the connection back into the channel to share it with other goroutines
+	if connitem != nil {
+		connitem.parktime = time.Now() // SharedConnGet looks at the age
+	}
+	sharedCC <- connitem // put the connection back into the channel to share it with other goroutines
 } // end func SharedConnReturn
 
 // ReturnSharedConnToPool returns a shared connection to the pool.
