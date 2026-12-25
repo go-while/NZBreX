@@ -1,9 +1,14 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	gotesting "testing" // Workers.go declares a const named testing
 
 	"github.com/go-while/nntp-testkit/fakeserver"
@@ -33,4 +38,31 @@ func TestE2EAbsurdSegmentBytes(t *gotesting.T) {
 	log := e2eRun(t, dir, []e2eProvider{e2eProv("a", srv, false)}, files,
 		"-nzb", "absurd.nzb", "-dlall", "-crc32", "-yencout", "-yencmerge")
 	e2eCheckMerged(t, dir, files, log)
+}
+
+// An NZB may have maxNzbSize bytes unpacked and not one more, however it is packed.
+func TestLoadNzbFileSizeLimit(t *gotesting.T) {
+	defer func(n int64) { maxNzbSize = n }(maxNzbSize)
+	var gz, zp bytes.Buffer
+	g := gzip.NewWriter(&gz)
+	io.WriteString(g, testNZB)
+	g.Close()
+	z := zip.NewWriter(&zp)
+	w, err := z.Create("a.nzb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(w, testNZB)
+	z.Close()
+	for name, data := range map[string]string{"a.nzb": testNZB, "a.nzb.gz": gz.String(), "a.zip": zp.String()} {
+		path := writeFile(t, name, data)
+		maxNzbSize = int64(len(testNZB))
+		if nzb, err := loadNzbFile(path); err != nil || nzb.Segments != 2 {
+			t.Errorf("%s at the limit: err %v, want 2 segments", name, err)
+		}
+		maxNzbSize--
+		if _, err := loadNzbFile(path); err == nil || !strings.Contains(err.Error(), "too large") {
+			t.Errorf("%s one byte over the limit: err %v, want too large", name, err)
+		}
+	}
 }
