@@ -156,6 +156,18 @@ var errNoConn = errors.New("no connection")
 // errDial: the TCP/TLS dial itself failed (refused, timeout, unreachable), not the banner or auth.
 var errDial = errors.New("dial failed")
 
+// errLogin: the provider answered AUTHINFO with a 4xx or 5xx code.
+var errLogin = errors.New("login rejected")
+
+// loginErr adds errLogin to err if that is a 4xx or 5xx answer to AUTHINFO.
+func loginErr(err error) error {
+	var reply *textproto.Error
+	if errors.As(err, &reply) && reply.Code >= 400 {
+		return fmt.Errorf("%w: %w", errLogin, err)
+	}
+	return err
+}
+
 // markDown takes the provider out of this session: every routine and the divider skip it
 // from now on, instead of paying GetConn's dial retries again for every item.
 func (p *Provider) markDown(err error) {
@@ -397,7 +409,7 @@ func (c *ConnPool) auth(srvtp *textproto.Conn, conn net.Conn, start time.Time) (
 			conn.Close()
 		}
 		//dlog(always, "ERROR AUTH#2 ReadCodeLine(381) step#2 '%s' code=%d msg='%s' err='%v'", c.provider.Name, code, msg, err)
-		return nil, err
+		return nil, loginErr(err)
 	}
 	time3 := time.Now()
 	// send auth password sequence
@@ -419,7 +431,7 @@ func (c *ConnPool) auth(srvtp *textproto.Conn, conn net.Conn, start time.Time) (
 			conn.Close()
 		}
 		//dlog(always, "ERROR AUTH#4 ReadCodeLine(281) '%s' no retry err='%v'", c.provider.Name, err)
-		return nil, err
+		return nil, loginErr(err)
 	}
 	time5 := time.Now()
 	connitem = &ConnItem{c: c, connid: c.newconnid(), created: time.Now(), srvtp: srvtp, conn: conn, writer: bufio.NewWriter(conn)}
@@ -596,14 +608,15 @@ getConnFromPool:
 					// we have retried too often
 					dlog(cfg.opt.DebugConnPool, "ERROR in ConnPool GetConn: retried %d times to get a new conn '%s' giving up! aerr='%v'", retried, c.provider.Name, aerr)
 					err = aerr
-					if errors.Is(aerr, errDial) && c.s != nil && !c.provider.hasOpenConns() {
+					dialFailed := errors.Is(aerr, errDial)
+					if c.s != nil && !c.provider.hasOpenConns() {
 						// not when other conns still work: the provider may only refuse more of them
-						if c.s.proxy {
+						if c.s.proxy && dialFailed {
 							// the proxy's pools live as long as the process: never mark them down
 							c.mux.Lock()
 							c.dialErr, c.dialErrAt = aerr, time.Now()
 							c.mux.Unlock()
-						} else {
+						} else if !c.s.proxy && (dialFailed || errors.Is(aerr, errLogin)) {
 							c.provider.markDown(aerr)
 						}
 					}
