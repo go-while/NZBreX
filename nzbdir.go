@@ -18,8 +18,9 @@ import (
 // time, oldest first, like the web job queue. A file is taken once its size and
 // modification time are the same in two scans in a row (not while it is still
 // being copied in). Afterwards it moves to <dir>/done/, or to <dir>/failed/ if
-// the run could not start (unreadable NZB, provider errors). A run stopped by a
-// signal leaves the file where it is, so the next start processes it again.
+// the run could not start (unreadable NZB, provider errors) or gave up. A run
+// stopped by a signal leaves the file where it is, so the next start processes
+// it again.
 
 // nzbDirMinRefresh is the shortest scan interval (-dirrefresh). A var for the tests.
 var nzbDirMinRefresh = 15 * time.Second

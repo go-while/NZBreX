@@ -91,6 +91,11 @@ type SESSION struct {
 	segcheckdone          bool              // segcheckdone is set to true when the segment check is done
 	proxy                 bool              // flag to signal proxy is used in LaunchSession
 	bootedWorkers         int               // counts how many workers have been booted
+	// unfinished says why GoWorkDivider quit with work left: "stopped" (stop() was called), or it
+	// gave up: "noworkers", "checkersGone", "noProgress", "forceQuit". Empty: every article is
+	// settled, which includes those that are dead or failed.
+	// Written by the divider only, read after waitDividerDone.Wait().
+	unfinished string
 } // end type SESSION struct
 
 func (p *PROCESSOR) NewProcessor() error {
@@ -287,6 +292,9 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 					segmentList = append(segmentList, item)
 				}
 			}
+			if len(segmentList) == 0 {
+				return fmt.Errorf("error LaunchSession: no valid segment in NZB '%s'", s.nzbPath)
+			}
 			s.mux.Lock()
 			s.segmentList = segmentList
 			s.mux.Unlock()
@@ -308,6 +316,9 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 	if err := cfg.loadProviderList(s, &workerWGconnReady); err != nil {
 		dlog(always, "ERROR unable to load providerfile '%s' err='%v'", cfg.opt.ProvFile, err)
 		return err
+	}
+	if !s.proxy && len(s.providerList) == 0 {
+		return fmt.Errorf("error LaunchSession: no usable provider in '%s': none is enabled with a Host and MaxConns", cfg.opt.ProvFile)
 	}
 	totalMaxConns := 0
 	for _, provider := range s.providerList {
@@ -405,6 +416,11 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 	s.writeCsvFile()
 
 	s.clearSession() // goes to remove session if threshold is reached, otherwise park it which keeps some vars loaded
+	// "stopped" is no error here: the callers know when they stopped it
+	if s.unfinished != "" && s.unfinished != "stopped" {
+		return fmt.Errorf("error LaunchSession: gave up (%s): %d of %d articles were checked on every provider",
+			s.unfinished, s.progress.checked.Load(), s.progress.total.Load())
+	}
 	return
 } // end func LaunchSession
 
