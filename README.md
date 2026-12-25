@@ -70,8 +70,8 @@ Only one mode per process.
 - The **Date** header is updated to the current date, and **Path** is replaced.
 
 - Once successfully uploaded to one provider, the article should propagate to others.
-- A run that could not do its work ends with exit code 1 (`-nzbdir` moves the NZB to `failed/`, `-web` marks the job as failed): a provider could not be reached or went away, errors ended the work on an article, or with `-dlall`/`-dlmissing` an article could not be written to the cache. Articles that no provider has, or that a provider refuses, are no such error.
-- An NZB may have up to 256 MiB (unpacked) and 2.5 million segments.
+- A run that could not do its work ends with exit code 1 (`-nzbdir` moves the NZB to `failed/`, `-web` marks the job as failed): a provider could not be reached or went away, errors ended the work on an article, or with `-dlall`/`-dlmissing` an article could not be written to the cache. Articles that no provider has, or that a provider refuses, are no such error. Neither is a yEnc part or a merged file (`-yencout`, `-yencmerge`) that could not be written or completed: only the log says so.
+- An NZB may have up to 256 MiB (unpacked; a `-web` upload up to 128 MiB) and 2.5 million segments.
 
 ---
 
