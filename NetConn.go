@@ -657,6 +657,18 @@ readlines:
 
 	} // end for readlines
 
+	if command == cmdARTICLE && !proxy && i == 0 {
+		// Not even the empty line after the headers: a damaged copy, so another provider is
+		// asked. The proxy relays what the provider sent.
+		if item.mux != nil {
+			item.mux.Lock()
+			item.badcrc++
+			item.mux.Unlock()
+		}
+		dlog(always, "ERROR readDotLines damaged article seg.Id='%s' @ '%s': no body", item.segment.ID, connitem.c.provider.Name)
+		return 99932, rxb, nil, nil // 99932 is a custom code for bad crc32
+	}
+
 	finished = true // from here on decodeBodyChan is closed below
 	if ybuf != nil && cfg.opt.YencCRC && !brokenYenc && (command == cmdARTICLE || command == cmdBODY) {
 		// case 4: decode the whole body now

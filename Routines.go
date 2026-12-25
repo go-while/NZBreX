@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"time"
 )
 
@@ -212,8 +211,10 @@ func (s *SESSION) GoDownsRoutine(wid int, provider *Provider, item *segmentChanI
 		dlog(cfg.opt.Debug, "GoDownsRoutine CMD_ARTICLE case 220: seg.Id='%s' code=220 msg='%s' err='%v'", item.segment.ID, msg, err)
 		//DecreaseDLQueueCnt() // on code 220 // DISBALED
 		if item.size == 0 {
-			dlog(always, "ERROR GoDownsRoutine CMD_ARTICLE seg.Id='%s' @ '%s'#'%s' code=220 but item.size=0! msg='%s' err='%v'", item.segment.ID, provider.Name, provider.Group, msg, err)
-			os.Exit(1) // FIXME REVIEW: should not happen, but if it does, we exit here
+			// readDotLines reports an empty article as damaged: only a safeguard
+			item.FlagError(provider.id)
+			provider.ConnPool.CloseConn(connitem, sharedCC)
+			return 0, fmt.Errorf("error in GoDownsRoutine: CMD_ARTICLE seg.Id='%s' @ '%s'#'%s' code=220 but item.size=0! msg='%s'", item.segment.ID, provider.Name, provider.Group, msg)
 		}
 		// to calulate total download speed of this session working on a nzb
 		s.counter.Add("TMP_RXbytes", uint64(item.size))

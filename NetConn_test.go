@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"github.com/go-while/NZBreX/rapidyenc"
 	"net"
 	"net/textproto"
@@ -182,4 +183,42 @@ func TestReadDotLinesWithGoDecoder(t *gotesting.T) {
 	defer func() { rapidyenc.UseGoDecoder = false }()
 	t.Run("EarlyReturnStopsDecoder", TestReadDotLinesEarlyReturnStopsDecoder)
 	t.Run("BrokenYencIsBadCrc", TestReadDotLinesBrokenYencIsBadCrc)
+}
+
+// readAs reads art as the answer to "ARTICLE <a@b>", an article of size bytes in the NZB.
+func readAs(m yencMode, size int, art string) (int, *segmentChanItem) {
+	cfg.opt.YencCRC, cfg.opt.YencTest, rapidyenc.UseGoDecoder = m.mode != 0, m.mode, m.goDec
+	conn := memConn{bytes.NewReader([]byte(art))}
+	prov := &Provider{Name: "fake", mux: &loggedrwmutex.LoggedSyncRWMutex{Name: "fake"}}
+	item := testItem("<a@b>")
+	item.segment.Bytes = size
+	code, _, _, _ := readDotLines(&ConnItem{c: &ConnPool{provider: prov}, conn: conn, srvtp: textproto.NewConn(conn)}, item, cmdARTICLE)
+	return code, item
+}
+
+// A 220 without an article came back as success with item.size 0: the download
+// routine ended the process. A copy that can't be the article is damaged (99932),
+// in every -yenctest mode and without -crc32.
+func TestReadDotLinesDamagedArticle(t *gotesting.T) {
+	yencModesSetup(t)
+	cfg.opt.CleanHeaders = true
+	for _, c := range []struct {
+		name, art string
+		size      int  // in the NZB
+		crcOnly   bool // found with -crc32 only
+	}{
+		{"nothing", ".\r\n", 0, false},
+		{"only removed headers", "Path: x\r\nDate: y\r\n.\r\n", 0, false},
+		{"only headers", "Message-ID: <a@b>\r\nSubject: x\r\n.\r\n", 0, false},
+	} {
+		for _, m := range yencModes() {
+			want := 99932
+			if c.crcOnly && m.mode == 0 {
+				want = 1
+			}
+			if code, item := readAs(m, c.size, c.art); code != want || (code == 99932) != (item.size == 0) {
+				t.Errorf("mode %s, %s: code=%d size=%d, want code %d", m.name, c.name, code, item.size, want)
+			}
+		}
+	}
 }
