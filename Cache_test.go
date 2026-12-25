@@ -108,12 +108,12 @@ func TestCacheWriterFiles(t *gotesting.T) {
 // one stayed behind the article.
 func TestCacheWriterOldTmp(t *gotesting.T) {
 	c, item, art := testCache(t)
-	_, _, yencdir, part, _ := c.GetYenc(item)
-	if !Mkdir(yencdir) {
-		t.Fatal("no yenc dir")
-	}
-	for _, name := range []string{art, part} {
-		if err := os.WriteFile(name+".tmp", []byte(strings.Repeat("old\n", 100)), 0o644); err != nil {
+	_, _, _, part, partTmp := c.GetYenc(item)
+	for _, name := range []string{art + ".tmp", partTmp} {
+		if !Mkdir(filepath.Dir(name)) {
+			t.Fatal("no cache dir")
+		}
+		if err := os.WriteFile(name, []byte(strings.Repeat("old\n", 100)), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
