@@ -189,7 +189,7 @@ func (d *Decoder) run() (badcrc bool, err error) {
 			return false, fmt.Errorf("ERROR in yenc.Decoder.run() empty Name field fn='%s' part=%d", d.Part.Name, d.Part.Number)
 		}
 		if processed[d.Part.Name] == nil {
-			processed[d.Part.Name] = make(map[int]bool, d.total)
+			processed[d.Part.Name] = make(map[int]bool) // not sized by d.total: the article sets it
 		}
 		if processed[d.Part.Name][d.Part.Number] {
 			return false, fmt.Errorf("ERROR in yenc.Decoder.run() already processed fn='%s' part=%d", d.Part.Name, d.Part.Number)
