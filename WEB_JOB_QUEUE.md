@@ -127,10 +127,11 @@ your provider accounts.
 
 After 10 failed logins within 10 minutes, a client address gets `429 Too Many
 Requests` (with `Retry-After`) for 10 minutes, without a password check. A
-successful login resets the count. Logins that succeeded within the last 24
-hours keep working during a block, so users at work behind the same address
-(e.g. a reverse proxy) aren't locked out. A user who has not logged in since
-the server started or since the passwd file last changed has to wait.
+successful login resets the count and sets a cookie. A login that is sent with
+its cookie keeps working during a block, so users at work behind the same
+address (e.g. a reverse proxy) aren't locked out. Without the cookie it has to
+wait: a user who has not logged in since the server started or since the passwd
+file last changed, and scripts that keep no cookies (curl: `-b` and `-c`).
 
 User names and passwords need at least 10 characters; `-webadduser 'auto|auto'`
 generates both and prints them. Users added with `-webadduser` (or edits to the
