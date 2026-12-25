@@ -459,6 +459,7 @@ func readDotLines(connitem *ConnItem, item *segmentChanItem, command string) (co
 	startReadLines := time.Now()
 	i := 0
 	emptyLines := 0
+	msgid := "" // of the article's Message-ID header
 readlines:
 	for {
 		// read 1 line from the textproto.Conn
@@ -512,6 +513,10 @@ readlines:
 			}
 			if isSpacedLine && ignoreNextContinuedLine {
 				continue readlines
+			}
+
+			if len(line) > 11 && strings.EqualFold(line[:11], "Message-ID:") {
+				msgid = strings.TrimSpace(line[11:])
 			}
 
 			if cfg.opt.CleanHeaders && !proxy {
@@ -668,6 +673,9 @@ readlines:
 		switch {
 		case i <= 1: // i counts the empty line after the headers too
 			damaged = "no body"
+		case msgid != item.segment.ID:
+			// another article, or none at all: it would be cached and posted as this one
+			damaged = fmt.Sprintf("its Message-ID is '%s'", msgid)
 		case cfg.opt.YencCRC && !sawYbegin && rxb < item.segment.Bytes/2:
 			// no CRC to check; plain text of about the size in the NZB is accepted below
 			damaged = fmt.Sprintf("no =ybegin line and only %d of %d bytes", rxb, item.segment.Bytes)

@@ -167,12 +167,12 @@ func TestReadDotLinesBrokenYencIsBadCrc(t *gotesting.T) {
 	}
 
 	// =ybegin and =ypart, but no =yend: rapidyenc fails
-	code, item := readArticle(t, 4, "Subject: x\r\n\r\n=ybegin part=1 total=1 line=128 size=3 name=x\r\n=ypart begin=1 end=3\r\nabc\r\n")
+	code, item := readArticle(t, 4, "Subject: x\r\nMessage-ID: <a@b>\r\n\r\n=ybegin part=1 total=1 line=128 size=3 name=x\r\n=ypart begin=1 end=3\r\nabc\r\n")
 	if code != 99932 {
 		t.Fatalf("broken yEnc article: code=%d len(article)=%d, want 99932 (bad crc)", code, len(item.article))
 	}
 
-	code, item = readArticle(t, 4, "Subject: plain\r\n\r\nhello world\r\nsecond line\r\n")
+	code, item = readArticle(t, 4, "Subject: plain\r\nMessage-ID: <a@b>\r\n\r\nhello world\r\nsecond line\r\n")
 	if code == 99932 || len(item.article) == 0 {
 		t.Fatalf("plain text article: code=%d len(article)=%d, want its content", code, len(item.article))
 	}
@@ -213,6 +213,8 @@ func TestReadDotLinesDamagedArticle(t *gotesting.T) {
 		{"only headers", "Message-ID: <a@b>\r\nSubject: x\r\n.\r\n", 0, false},
 		{"empty body", "Message-ID: <a@b>\r\nSubject: x\r\n\r\n.\r\n", 0, false},
 		{"cut off before =ybegin", "Message-ID: <a@b>\r\n\r\nposted with example\r\n.\r\n", 750_000, true},
+		{"another article", "Message-ID: <c@d>\r\n\r\nhello world\r\n.\r\n", 0, false},
+		{"no Message-ID", "Subject: x\r\n\r\nMessage-ID: <a@b>\r\n.\r\n", 0, false},
 	} {
 		for _, m := range yencModes() {
 			want := 99932
@@ -224,7 +226,7 @@ func TestReadDotLinesDamagedArticle(t *gotesting.T) {
 			}
 		}
 	}
-	plain := "Message-ID: <a@b>\r\n\r\nhello world\r\n.\r\n"
+	plain := "message-id:<a@b> \r\n\r\nhello world\r\n.\r\n"
 	for _, m := range yencModes() {
 		if code, item := readAs(m, len(plain), plain); code != 1 || len(item.article) == 0 {
 			t.Errorf("mode %s, short plain text: code=%d, want accepted", m.name, code)
