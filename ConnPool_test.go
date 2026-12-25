@@ -389,7 +389,8 @@ func TestGetConnWaiterTakesFreedSlot(t *gotesting.T) {
 
 // GetConn giving up takes the provider out of the session, but only when none of
 // its connections is up: one worker's failed dials stopped all the others. A
-// rejected login counts like a failed dial: every item paid the retries again.
+// refused greeting or login counts like a failed dial: every item paid the
+// retries again.
 func TestGetConnGiveUpMarksDown(t *gotesting.T) {
 	refused := closedAddr(t)
 	login := func(user, pass string) string { // a server with these answers to AUTHINFO
@@ -411,6 +412,7 @@ func TestGetConnGiveUpMarksDown(t *gotesting.T) {
 		{"dial refused, other conn up", refused, 1, false},
 		{"password rejected", login("381 more", "481 rejected"), 0, true},
 		{"user rejected", login("502 no access", ""), 0, true},
+		{"greeting refused", serve(t, "502 no access\r\n"), 0, true},
 		{"password rejected, other conn up", login("381 more", "481 rejected"), 1, false},
 	} {
 		c := testPool(t, tc.addr)

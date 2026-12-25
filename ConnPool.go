@@ -156,14 +156,14 @@ var errNoConn = errors.New("no connection")
 // errDial: the TCP/TLS dial itself failed (refused, timeout, unreachable), not the banner or auth.
 var errDial = errors.New("dial failed")
 
-// errLogin: the provider answered AUTHINFO with a 4xx or 5xx code.
-var errLogin = errors.New("login rejected")
+// errRefused: the provider's greeting or its answer to AUTHINFO was a 4xx or 5xx code.
+var errRefused = errors.New("refused by the provider")
 
-// loginErr adds errLogin to err if that is a 4xx or 5xx answer to AUTHINFO.
-func loginErr(err error) error {
+// refusedErr adds errRefused to err if that is a 4xx or 5xx reply.
+func refusedErr(err error) error {
 	var reply *textproto.Error
 	if errors.As(err, &reply) && reply.Code >= 400 {
-		return fmt.Errorf("%w: %w", errLogin, err)
+		return fmt.Errorf("%w: %w", errRefused, err)
 	}
 	return err
 }
@@ -371,7 +371,7 @@ func (c *ConnPool) connect() (connitem *ConnItem, err error) {
 		if err == nil {
 			err = fmt.Errorf("unexpected welcome banner code=%d msg='%s'", code, msg)
 		}
-		return nil, fmt.Errorf("error connect '%s': %w", c.provider.Name, err)
+		return nil, fmt.Errorf("error connect '%s': %w", c.provider.Name, refusedErr(err))
 	}
 	dlog(cfg.opt.DebugConnPool, "ConnPool connect welcome '%s' time0=(%d ms) time00=(%d ms) time000=(%d ms)", c.provider.Name, time.Since(time0).Milliseconds(), time.Since(time00).Milliseconds(), time.Since(time000).Milliseconds())
 	if !c.wants_auth {
@@ -409,7 +409,7 @@ func (c *ConnPool) auth(srvtp *textproto.Conn, conn net.Conn, start time.Time) (
 			conn.Close()
 		}
 		//dlog(always, "ERROR AUTH#2 ReadCodeLine(381) step#2 '%s' code=%d msg='%s' err='%v'", c.provider.Name, code, msg, err)
-		return nil, loginErr(err)
+		return nil, refusedErr(err)
 	}
 	time3 := time.Now()
 	// send auth password sequence
@@ -431,7 +431,7 @@ func (c *ConnPool) auth(srvtp *textproto.Conn, conn net.Conn, start time.Time) (
 			conn.Close()
 		}
 		//dlog(always, "ERROR AUTH#4 ReadCodeLine(281) '%s' no retry err='%v'", c.provider.Name, err)
-		return nil, loginErr(err)
+		return nil, refusedErr(err)
 	}
 	time5 := time.Now()
 	connitem = &ConnItem{c: c, connid: c.newconnid(), created: time.Now(), srvtp: srvtp, conn: conn, writer: bufio.NewWriter(conn)}
@@ -608,7 +608,7 @@ getConnFromPool:
 					// we have retried too often
 					dlog(cfg.opt.DebugConnPool, "ERROR in ConnPool GetConn: retried %d times to get a new conn '%s' giving up! aerr='%v'", retried, c.provider.Name, aerr)
 					err = aerr
-					if c.s != nil && (errors.Is(aerr, errDial) || errors.Is(aerr, errLogin)) && !c.provider.hasOpenConns() {
+					if c.s != nil && (errors.Is(aerr, errDial) || errors.Is(aerr, errRefused)) && !c.provider.hasOpenConns() {
 						// not when other conns still work: the provider may only refuse more of them
 						if c.s.proxy {
 							// the proxy's pools live as long as the process: never mark them down
