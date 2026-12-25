@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/textproto"
 	gotesting "testing"
+	"time"
 
 	"github.com/go-while/go-loggedrwmutex"
 )
@@ -135,6 +136,31 @@ func TestReupReplyNotAboutArticle(t *gotesting.T) {
 		if item.unwantedOn[0] || !item.retryOn[0] || len(item.article) == 0 {
 			t.Errorf("ihave=%t %q %q: unwanted=%t retry=%t article lines=%d, want a retry with the article",
 				c.ihave, c.first, c.final, item.unwantedOn[0], item.retryOn[0], len(item.article))
+		}
+	}
+}
+
+// The conn a worker keeps for its routines may sit unused for minutes, and the server
+// closes it: three uploads on such conns gave the article up.
+func TestSharedConnGetReplacesIdleConn(t *gotesting.T) {
+	c := testPool(t, serve(t, "200 ready\r\n"))
+	c.openConns = 1
+	cli, srv := net.Pipe()
+	defer srv.Close()
+	old := &ConnItem{c: c, conn: cli, srvtp: textproto.NewConn(cli)}
+	sharedCC := make(chan *ConnItem, 1)
+	for _, idle := range []time.Duration{0, DefaultConnExpire + time.Second} {
+		SharedConnReturn(sharedCC, old, c.provider)
+		old.parktime = old.parktime.Add(-idle)
+		got, err := SharedConnGet(sharedCC, c.provider)
+		if err != nil || (got == old) != (idle == 0) {
+			t.Fatalf("idle for %v: same conn=%t err=%v", idle, got == old, err)
+		}
+		if open, _ := c.GetStats(); open != 1 || len(sharedCC) != 0 {
+			t.Errorf("idle for %v: %d open conns, %d tokens left, want 1 and 0", idle, open, len(sharedCC))
+		}
+		if got != old {
+			c.CloseConn(got, nil)
 		}
 	}
 }
