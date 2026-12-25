@@ -197,6 +197,11 @@ func (cfg *Config) loadProviderList(s *SESSION, workerWGconnEstablish *sync.Wait
 			dlog(always, "CFG Skipped Provider (n=%d) '%s' because MaxConns=%d", n, providers[n].Name, providers[n].MaxConns)
 			continue
 		}
+		if providers[n].Host == "" {
+			// NewConnPool makes no pool for it
+			dlog(always, "CFG Skipped Provider (n=%d) '%s' because Host is empty", n, providers[n].Name)
+			continue
+		}
 		Name := providers[n].Name
 		if providernames[Name] {
 			// duplicate provider Name
