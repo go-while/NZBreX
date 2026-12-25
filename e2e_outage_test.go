@@ -6,6 +6,7 @@ package main
 import (
 	"errors"
 	"net"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,7 +31,7 @@ func e2eOnNth(cmd string, n int64, f func(c *fakeserver.Conn)) func(*fakeserver.
 
 // Two accounts of one group: a2 goes away during the check and leaves the rest
 // of the articles to a1, so c still gets them. When a1 goes away as well, the
-// check of the group still ends and c gets everything from d.
+// check of the group still ends and c gets everything from d, but the run fails.
 func TestE2EGroupAccountDown(t *gotesting.T) {
 	const parts = 150
 	files := []e2eFile{e2eMakeFile("outage.bin", yenc.Random, parts*1000, 1000, 1, yenc.Options{})}
@@ -53,13 +54,27 @@ func TestE2EGroupAccountDown(t *gotesting.T) {
 			provs := []e2eProvider{account("a1", 1, all), account("a2", 2, true)}
 			stC := e2eStore(files, func(string) bool { return true })
 			provs = append(provs, e2eProv("c", fakeserver.New(t, fakeserver.Options{Store: stC}), true))
-			lost := 2 // one article in hand per connection of a2
 			if all {
-				lost = 0
 				srvD := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, nil), StoreOpts: fakeserver.StoreOptions{ReaderOnly: true}})
 				provs = append(provs, e2eProv("d", srvD, false))
 			}
-			out := e2eRun(t, t.TempDir(), provs, files)
+			var out string
+			lost := 0
+			if all {
+				out = e2eGaveUp(t, provs, files, "providerDown): provider group 'a'")
+			} else {
+				dir := t.TempDir()
+				e2eWriteNZB(t, filepath.Join(dir, "job.nzb"), files)
+				cmd := e2eCmd(t, dir, provs, "-nzb", "job.nzb", "-cd", "cache")
+				b, _ := cmd.CombinedOutput()
+				// the article in hand on each connection of a2 may be lost: then the run fails
+				if out = string(b); strings.Contains(out, "gave up (errors)") {
+					lost = 2
+				}
+				if code := cmd.ProcessState.ExitCode(); (code != 0) != (lost > 0) || (len(stC.Posted()) < parts) != (lost > 0) {
+					t.Errorf("exit code %d with %d of %d articles delivered\n%s", code, len(stC.Posted()), parts, e2eTail(b))
+				}
+			}
 
 			if !strings.Contains(out, "provider 'a2' is down") || strings.Contains(out, "provider 'a1' is down") != all {
 				t.Fatalf("not the intended accounts went down\n%s", e2eTail([]byte(out)))
@@ -120,12 +135,12 @@ func TestE2EStatOddReply(t *gotesting.T) {
 	}
 }
 
-// An account that refuses every STAT: the run ends, and nothing is reported as missing.
+// An account that refuses every STAT: the run ends and fails, and nothing is reported as missing.
 func TestE2EStatRefused(t *gotesting.T) {
 	files := e2eFiles()
 	srv := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, nil), StoreOpts: fakeserver.StoreOptions{ReaderOnly: true},
 		Faults: fakeserver.Faults{Override: map[string][]string{"STAT": {"502 Access denied"}}}})
-	out := e2eRun(t, t.TempDir(), []e2eProvider{e2eProv("a", srv, false)}, files, "-checkonly")
+	out := e2eGaveUp(t, []e2eProvider{e2eProv("a", srv, false)}, files, "errors", "-checkonly")
 	if !strings.Contains(out, "avail: 0 | miss: 0 | @ 'a'") {
 		t.Errorf("refused articles reported as missing\n%s", e2eTail([]byte(out)))
 	}

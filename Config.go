@@ -146,6 +146,7 @@ type Provider struct {
 	// its own provider copies, so it only lasts for the session. Never set in proxy mode.
 	down     atomic.Bool
 	checking atomic.Int64 // check routines at work
+	noWorker atomic.Int64 // workers that never start, see workersFailed
 	id       int          // will be set in loadProviderList
 	// flags
 	capabilities struct {
@@ -218,6 +219,9 @@ type segmentChanItem struct {
 	retryOn          map[int]bool                     // [provider.id]bool
 	errorOn          map[int]bool                     // [provider.id]bool // not in use ... ?!
 	dmcaOn           map[int]bool                     // [provider.id]bool
+	downFails        map[string]int                   // [provider.Group] failed downloads there, see flagDownFailed
+	upFails          map[int]int                      // [provider.id] failed uploads there, see countUpFail
+	checkFailed      bool                             // on some provider group the check could not be done
 	article          []string                         // contains the downloaded segment/article
 	head             []string                         // contains the head
 	body             []string                         // contains the body

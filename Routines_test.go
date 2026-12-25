@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"net"
 	"net/textproto"
 	gotesting "testing"
@@ -111,6 +112,25 @@ func TestReupIHAVE436(t *gotesting.T) {
 	}
 }
 
+// Failures elsewhere do not use up a provider's tries: b used to be given up at its
+// first broken connection, or its first 436, after a had failed three times.
+func TestUploadFailsPerProvider(t *gotesting.T) {
+	s, item := testReupItem("a", "b", "c")
+	for range maxItemFails {
+		item.flaginUP = true
+		item.FlagError(0)
+	}
+	item.flaginUP = true
+	item.FlagError(1)
+	s.providerList[2].PreferIHAVE = true
+	if _, err := testReup(s, 2, item, "436 Try again later", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !item.errorOn[0] || item.errorOn[1] || !item.retryOn[1] || item.errorOn[2] || !item.retryOn[2] {
+		t.Errorf("errorOn=%v retryOn=%v, want a given up, b and c retried", item.errorOn, item.retryOn)
+	}
+}
+
 // Replies that do not judge the article: it is kept and retried on a new connection,
 // not marked as unwanted.
 func TestReupReplyNotAboutArticle(t *gotesting.T) {
@@ -167,5 +187,30 @@ func TestSharedConnGetReplacesIdleConn(t *gotesting.T) {
 		if got != old {
 			c.CloseConn(got, nil)
 		}
+	}
+}
+
+// A failed download keeps the source for a retry; maxItemFails failures give the whole
+// group up. An account that is down uses up none of the group's tries.
+func TestDownFailedCounts(t *gotesting.T) {
+	s, item := testReupItem("a", "a", "d")
+	item.missingOn, item.ignoreDlOn = map[int]bool{}, map[int]bool{}
+	item.availableOn = map[int]bool{0: true, 1: true, 2: true}
+	s.providerList[0].markDown(errors.New("test"))
+	for range 2 * maxItemFails {
+		s.flagDownFailed(item, s.providerList[0])
+	}
+	if item.availableOn[0] || !item.availableOn[1] || item.ignoreDlOn[1] || item.fails != 0 {
+		t.Fatalf("a1 is down: availableOn=%v ignoreDlOn=%v fails=%d, want only a1 out", item.availableOn, item.ignoreDlOn, item.fails)
+	}
+	for n := 1; n <= maxItemFails; n++ {
+		item.flaginDL = true
+		s.flagDownFailed(item, s.providerList[1])
+		if last := n == maxItemFails; item.flaginDL || item.availableOn[1] == last || item.ignoreDlOn[1] != last {
+			t.Errorf("failure %d: flaginDL=%t availableOn=%v ignoreDlOn=%v", n, item.flaginDL, item.availableOn, item.ignoreDlOn)
+		}
+	}
+	if !item.availableOn[2] || item.ignoreDlOn[2] {
+		t.Error("the other group is marked too")
 	}
 }

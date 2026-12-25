@@ -152,6 +152,8 @@ func (s *SESSION) GoCheckRoutine(wid int, provider *Provider, item *segmentChanI
 	return code, err
 } // end func GoCheckRoutine
 
+// GoDownsRoutine downloads item, or reads it from the cache. After an error the item is still
+// flagged as in download: the caller gives its mem slot back and calls flagDownFailed.
 func (s *SESSION) GoDownsRoutine(wid int, provider *Provider, item *segmentChanItem, sharedCC chan *ConnItem) (int, error) {
 	if cfg.opt.SloMoD > 0 {
 		dlog(cfg.opt.BUG, "GoDownsRoutine SloMoD=%d", cfg.opt.SloMoD)
@@ -177,10 +179,6 @@ func (s *SESSION) GoDownsRoutine(wid int, provider *Provider, item *segmentChanI
 	}
 
 	if provider.isDown() {
-		item.FlagError(provider.id) // clears flaginDL, drops availableOn there
-		item.mux.Lock()
-		item.ignoreDlOn[provider.id] = true
-		item.mux.Unlock()
 		return 0, fmt.Errorf("GoDownsRoutine '%s' is down: %w", provider.Name, errNoConn)
 	}
 
@@ -194,11 +192,9 @@ func (s *SESSION) GoDownsRoutine(wid int, provider *Provider, item *segmentChanI
 		connitem, err = provider.ConnPool.GetConn()
 	}
 	if err != nil {
-		item.FlagError(provider.id) // clears flaginDL: the divider would count it as in download forever
 		return 0, fmt.Errorf("error in GoDownsRoutine: ConnGet '%s' connitem='%v' sharedCC='%v': %w: %v", provider.Name, connitem, sharedCC, errNoConn, err)
 	}
 	if connitem == nil || connitem.conn == nil {
-		item.FlagError(provider.id)
 		return 0, fmt.Errorf("error in GoDownsRoutine: ConnGet got nil item or conn '%s' connitem='%v'  sharedCC='%v': %w", provider.Name, connitem, sharedCC, errNoConn)
 	}
 	dlog(cfg.opt.DebugWorker, "GoDownsRoutine got connitem='%v' sharedCC='%v' --> CMD_ARTICLE seg.Id='%s'", connitem, sharedCC, item.segment.ID)
@@ -207,7 +203,6 @@ func (s *SESSION) GoDownsRoutine(wid int, provider *Provider, item *segmentChanI
 	code, msg, rxb, err := CMD(connitem, item, cmdARTICLE)
 	if err != nil {
 		// connection problem, closed?
-		item.FlagError(provider.id)
 		provider.ConnPool.CloseConn(connitem, sharedCC) // close conn on error
 		dlog(always, "ERROR in GoDownsRoutine: CMD_ARTICLE seg.Id='%s' @ '%s'#'%s' err='%v'", item.segment.ID, provider.Name, provider.Group, err)
 		return 0, fmt.Errorf("error in GoDownsRoutine: CMD_ARTICLE seg.Id='%s' @ '%s'#'%s' err='%v'", item.segment.ID, provider.Name, provider.Group, err)
@@ -221,7 +216,6 @@ func (s *SESSION) GoDownsRoutine(wid int, provider *Provider, item *segmentChanI
 		//DecreaseDLQueueCnt() // on code 220 // DISBALED
 		if item.size == 0 {
 			// readDotLines reports an empty article as damaged: only a safeguard
-			item.FlagError(provider.id)
 			provider.ConnPool.CloseConn(connitem, sharedCC)
 			return 0, fmt.Errorf("error in GoDownsRoutine: CMD_ARTICLE seg.Id='%s' @ '%s'#'%s' code=220 but item.size=0! msg='%s'", item.segment.ID, provider.Name, provider.Group, msg)
 		}
@@ -316,6 +310,7 @@ func (s *SESSION) GoDownsRoutine(wid int, provider *Provider, item *segmentChanI
 		item.mux.Lock() // mutex #030b
 		//isdead := len(item.availableOn) == 0 && len(item.missingOn) == len(s.providerList) // check me bug? NoDownload-flag !
 		isdead := s.IsSegmentStupid(item, false)
+		nAvail, nIgnore, nMissing := len(item.availableOn), len(item.ignoreDlOn), len(item.missingOn) // for the log line below
 		item.flaginDL = false
 		item.mux.Unlock() // mutex #030b
 
@@ -331,7 +326,7 @@ func (s *SESSION) GoDownsRoutine(wid int, provider *Provider, item *segmentChanI
 			s.fileStatLock.Unlock()
 		}
 
-		dlog((code == 430 && cfg.opt.Print430), "INFO DownsRoutine code=430 msg='%s' seg.Id='%s' seg.N=%d isdead=%t availableOn=%d ignoreDlOn=%d missingOn=%d pl=%d", msg, item.segment.ID, item.segment.Number, isdead, len(item.availableOn), len(item.ignoreDlOn), len(item.missingOn), len(s.providerList))
+		dlog((code == 430 && cfg.opt.Print430), "INFO DownsRoutine code=430 msg='%s' seg.Id='%s' seg.N=%d isdead=%t availableOn=%d ignoreDlOn=%d missingOn=%d pl=%d", msg, item.segment.ID, item.segment.Number, isdead, nAvail, nIgnore, nMissing, len(s.providerList))
 
 	} // end switch code
 
@@ -544,12 +539,13 @@ func (s *SESSION) GoReupsRoutine(wid int, provider *Provider, item *segmentChanI
 		freemem = false // the retry needs the article
 		item.mux.Lock()
 		item.fails++
+		upFails := item.countUpFail(provider.id)
 		item.retryIn = time.Now().Unix() + 15
 		for pid, prov := range s.providerList {
 			if prov.Group != provider.Group {
 				continue
 			}
-			if item.fails < maxItemFails {
+			if upFails < maxItemFails {
 				item.retryOn[pid] = true
 			} else {
 				item.errorOn[pid] = true // give up there: a server may answer 436 for ever
