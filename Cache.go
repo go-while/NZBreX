@@ -12,13 +12,20 @@ import (
 	"github.com/go-while/NZBreX/yenc" // fork of chrisfarms with little mods
 )
 
+// cacheWrite is an article on its way to the cache writer. It has its own reference
+// to the lines: a finished upload drops the item's, possibly before the write.
+type cacheWrite struct {
+	item    *segmentChanItem
+	article []string
+}
+
 type Cache struct {
 	//mux               sync.RWMutex // wrote a mutex-less cache without race conditions!
 	cachedir          string
 	checkOnly         bool
 	crw               int
 	cache_reader_chan chan *segmentChanItem
-	cache_writer_chan chan *segmentChanItem
+	cache_writer_chan chan *cacheWrite
 	yenc_writer_chan  chan *yenc_item
 	cache_check_chan  chan *segmentChanItem
 	maxartsize        int
@@ -45,7 +52,7 @@ func NewCache(cachedir string, crw int, checkOnly bool, maxartsize int, yenc_wri
 	}
 	c.cache_check_chan = make(chan *segmentChanItem, c.crw)
 	c.cache_reader_chan = make(chan *segmentChanItem, c.crw)
-	c.cache_writer_chan = make(chan *segmentChanItem, c.crw)
+	c.cache_writer_chan = make(chan *cacheWrite, c.crw)
 	c.yenc_writer_chan = make(chan *yenc_item, c.crw)
 
 	for i := 1; i <= c.crw; i++ {
@@ -65,7 +72,10 @@ func (c *Cache) Add2Cache(item *segmentChanItem) {
 	if !cacheON {
 		return
 	}
-	c.cache_writer_chan <- item
+	item.mux.RLock()
+	w := &cacheWrite{item: item, article: item.article}
+	item.mux.RUnlock()
+	c.cache_writer_chan <- w
 } // end func c.Add2Cache
 
 func (c *Cache) MkSubDir(nzbhashname string) (exists bool) {
@@ -150,14 +160,14 @@ func (c *Cache) GoCacheReader(cid int) {
 func (c *Cache) GoCacheWriter(cid int) {
 	var wrote_bytes uint64
 	for {
-		item := <-c.cache_writer_chan
-		if item == nil {
+		w := <-c.cache_writer_chan
+		if w == nil {
 			c.cache_writer_chan <- nil
 			return
 		}
-		n := c.CacheWriter(item)
+		n := c.CacheWriter(w.item, w.article)
 		wrote_bytes += uint64(n)
-		afterCacheWrite(item) // gives the mem slot back if the worker left that to us
+		afterCacheWrite(w.item) // gives the mem slot back if the worker left that to us
 	}
 } // end func c.GoCacheWriter
 
@@ -206,10 +216,10 @@ func (c *Cache) CacheReader(item *segmentChanItem) (read_bytes int) {
 	return
 } // end func c.CacheReader
 
-func (c *Cache) CacheWriter(item *segmentChanItem) (wrote_bytes int) {
+func (c *Cache) CacheWriter(item *segmentChanItem, article []string) (wrote_bytes int) {
 	start := time.Now()
 	item.mux.Lock()
-	if len(item.article) == 0 {
+	if len(article) == 0 {
 		dlog(always, "ERROR CacheWriter: item.article is empty seg.Id='%s'", item.segment.ID)
 		item.mux.Unlock()
 		return 0
@@ -225,7 +235,7 @@ func (c *Cache) CacheWriter(item *segmentChanItem) (wrote_bytes int) {
 	if !DirExists(cachedir) && !Mkdir(cachedir) {
 		dlog(always, "ERROR CacheWriter Mkdir failed dir='%s'", cachedir)
 		return 0
-	} else if FileExists(filename) {
+	} else if info, err := os.Stat(filename); err == nil && info.Size() > 0 { // an empty one is not the article
 		item.mux.Lock()
 		item.flagCache = true
 		item.mux.Unlock()
@@ -241,7 +251,7 @@ func (c *Cache) CacheWriter(item *segmentChanItem) (wrote_bytes int) {
 	defer file.Close() // for the error returns
 
 	datawriter := bufio.NewWriterSize(file, DefaultCacheWriteBuffer)
-	for _, line := range item.article {
+	for _, line := range article {
 		if n, err := datawriter.WriteString(line + LF); err != nil {
 			dlog(always, "ERROR GoCacheWriter datawriter.Write err='%v'", err)
 			return 0

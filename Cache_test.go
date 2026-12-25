@@ -121,3 +121,22 @@ func TestCacheWriterOldTmp(t *gotesting.T) {
 	c.YencWriter(&yenc_item{item: item, yPart: &yenc.Part{Body: []byte("data")}})
 	wantFile(t, part, "data")
 }
+
+// An upload that ends before the cache write empties item.article: the article was
+// not cached, or as an empty file, which every later run kept.
+func TestCacheWriterAfterUpload(t *gotesting.T) {
+	for _, emptyFile := range []bool{false, true} {
+		c, item, art := testCache(t)
+		if emptyFile {
+			if !Mkdir(filepath.Dir(art)) || os.WriteFile(art, nil, 0o644) != nil {
+				t.Fatal("cannot write the empty file")
+			}
+		}
+		c.Add2Cache(item)
+		if !emptyFile {
+			item.article = []string{} // what GoReupsRoutine does
+		}
+		runCacheWriter(c)
+		wantFile(t, art, "line 1\nline 2\n")
+	}
+}
