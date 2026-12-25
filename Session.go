@@ -254,6 +254,9 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 					// If you add more fields to the 'segmentChanItem' struct, the compiler will catch missing initializations here and crash on compilation.
 					// mux := new(sync.RWMutex)
 					segmux := &loggedrwmutex.LoggedSyncRWMutex{Name: "segment-" + segment.ID} // use a logged sync mutex to log locking and unlocking
+					// the size is what the NZB claims: it becomes a buffer size (getYencBuf) and
+					// the padding for a missing part (YencMerge), so keep it in the range an article can have
+					segment.Bytes = min(max(segment.Bytes, 0), cfg.opt.MaxArtSize)
 					// create a new segmentChanItem for each segment
 					item := &segmentChanItem{
 						segmux, s, &segment, &file, // sync.RWMutex, *SESSION, *nzbparser.Segment, *nzbparser.File
