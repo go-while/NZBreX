@@ -360,10 +360,7 @@ func TestUUdecodeOK(t *testing.T) {
 	}
 	t.Logf("Decoded %d bytes from UUencode", n)
 	// Check if the decoded data matches the expected output
-	expected := []byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
-	if !bytes.Equal(buf[:n], expected) {
-		require.Greater(t, n, 0)
-	}
+	require.Equal(t, bytes.Repeat([]byte{0x86, 0x18, 0x61}, 15), buf[:n])
 }
 
 // A 14-byte line has the length character '.', which NNTP sends as "..".
