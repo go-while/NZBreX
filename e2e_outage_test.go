@@ -1,0 +1,68 @@
+package main
+
+// End-to-end tests: an account that goes away, or answers oddly once, at the
+// start or during the check.
+
+import (
+	"strings"
+	"sync/atomic"
+	gotesting "testing"
+	"time"
+
+	"github.com/go-while/nntp-testkit/fakeserver"
+	"github.com/go-while/nntp-testkit/yenc"
+)
+
+// e2eOnNth is a StoreOptions.BeforeReply that calls f once: before the server's
+// n-th reply to cmd, counted over all connections.
+func e2eOnNth(cmd string, n int64, f func(c *fakeserver.Conn)) func(*fakeserver.Conn, string, string, string) {
+	var seen atomic.Int64
+	return func(c *fakeserver.Conn, got, _, _ string) {
+		if got == cmd && seen.Add(1) == n {
+			f(c)
+		}
+	}
+}
+
+// Two accounts of one group: a2 goes away during the check and leaves the rest
+// of the articles to a1, so c still gets them. When a1 goes away as well, the
+// check of the group still ends and c gets everything from d.
+func TestE2EGroupAccountDown(t *gotesting.T) {
+	const parts = 150
+	files := []e2eFile{e2eMakeFile("outage.bin", yenc.Random, parts*1000, 1000, 1, yenc.Options{})}
+	for _, all := range []bool{false, true} {
+		name := "one"
+		if all {
+			name = "all"
+		}
+		t.Run(name, func(t *gotesting.T) {
+			account := func(name string, conns int, goesAway bool) e2eProvider {
+				o := fakeserver.Options{Store: e2eStore(files, nil), StoreOpts: fakeserver.StoreOptions{ReaderOnly: true},
+					Faults: fakeserver.Faults{Delay: map[string]time.Duration{"STAT": 30 * time.Millisecond}}}
+				if goesAway {
+					o.StoreOpts.BeforeReply = e2eOnNth("STAT", 4, func(c *fakeserver.Conn) { go c.Server().Close() })
+				}
+				p := e2eProv(name, fakeserver.New(t, o), false)
+				p.Group, p.MaxConns, p.MaxConnErrors = "a", conns, 1 // down after one failed dial (3 s)
+				return p
+			}
+			provs := []e2eProvider{account("a1", 1, all), account("a2", 2, true)}
+			stC := e2eStore(files, func(string) bool { return true })
+			provs = append(provs, e2eProv("c", fakeserver.New(t, fakeserver.Options{Store: stC}), true))
+			lost := 2 // one article in hand per connection of a2
+			if all {
+				lost = 0
+				srvD := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, nil), StoreOpts: fakeserver.StoreOptions{ReaderOnly: true}})
+				provs = append(provs, e2eProv("d", srvD, false))
+			}
+			out := e2eRun(t, t.TempDir(), provs, files)
+
+			if !strings.Contains(out, "provider 'a2' is down") || strings.Contains(out, "provider 'a1' is down") != all {
+				t.Fatalf("not the intended accounts went down\n%s", e2eTail([]byte(out)))
+			}
+			if n := len(stC.Posted()); n < parts-lost {
+				t.Errorf("c got %d of %d articles, want at least %d\n%s", n, parts, parts-lost, e2eTail([]byte(out)))
+			}
+		})
+	}
+}
