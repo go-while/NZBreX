@@ -30,7 +30,7 @@ func e2eOnNth(cmd string, n int64, f func(c *fakeserver.Conn)) func(*fakeserver.
 
 // Two accounts of one group: a2 goes away during the check and leaves the rest
 // of the articles to a1, so c still gets them. When a1 goes away as well, the
-// check of the group still ends and c gets everything from d.
+// check of the group still ends and c gets everything from d, but the run fails.
 func TestE2EGroupAccountDown(t *gotesting.T) {
 	const parts = 150
 	files := []e2eFile{e2eMakeFile("outage.bin", yenc.Random, parts*1000, 1000, 1, yenc.Options{})}
@@ -59,7 +59,12 @@ func TestE2EGroupAccountDown(t *gotesting.T) {
 				srvD := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, nil), StoreOpts: fakeserver.StoreOptions{ReaderOnly: true}})
 				provs = append(provs, e2eProv("d", srvD, false))
 			}
-			out := e2eRun(t, t.TempDir(), provs, files)
+			var out string
+			if all {
+				out = e2eProviderDown(t, provs, files, "a")
+			} else {
+				out = e2eRun(t, t.TempDir(), provs, files)
+			}
 
 			if !strings.Contains(out, "provider 'a2' is down") || strings.Contains(out, "provider 'a1' is down") != all {
 				t.Fatalf("not the intended accounts went down\n%s", e2eTail([]byte(out)))

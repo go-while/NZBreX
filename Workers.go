@@ -195,6 +195,16 @@ func (s *SESSION) otherChecker(provider *Provider) bool {
 	})
 }
 
+// downGroup returns the first provider group whose accounts are all down, or "".
+func (s *SESSION) downGroup() string {
+	for _, p := range s.providerList {
+		if !slices.ContainsFunc(s.providerList, func(o *Provider) bool { return o.Group == p.Group && !o.isDown() }) {
+			return p.Group
+		}
+	}
+	return ""
+}
+
 // checkersExit is checkerGroup.exit for a provider's group. The map is read-only once published.
 func (s *SESSION) checkersExit(provider *Provider, n int) {
 	s.checkers[provider.Group].exit(n)
@@ -1561,8 +1571,13 @@ forever:
 			dlog(always, " | DV closeCase='%s' closeWait=%d", closeCase, closeWait)
 		}
 	} // end forever
-	if s.unfinished != "" && s.stopped() {
-		s.unfinished = "stopped" // stop() came during the last round: the routines it ended look like a give-up
+	if s.stopped() {
+		if s.unfinished != "" {
+			s.unfinished = "stopped" // stop() came during the last round: the routines it ended look like a give-up
+		}
+	} else if s.unfinished == "" && s.downGroup() != "" {
+		// markDown: a conn was wanted there and none could be had, so something was not done
+		s.unfinished = "providerDown"
 	}
 
 	dlog(cfg.opt.DebugWorker, "%s\n   WorkDivider quit: closeCase='%s'", logstring, closeCase)

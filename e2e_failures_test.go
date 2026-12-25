@@ -6,8 +6,11 @@ import (
 	"bufio"
 	"net"
 	"net/textproto"
+	"path/filepath"
+	"strings"
 	"sync"
 	gotesting "testing"
+	"time"
 
 	"github.com/go-while/nntp-testkit/fakeserver"
 	"github.com/go-while/nntp-testkit/yenc"
@@ -120,4 +123,28 @@ func TestDownload430Race(t *gotesting.T) {
 	}
 	close(done)
 	divider.Wait()
+}
+
+// e2eProviderDown runs NZBreX, wants it to fail because all of group went down, and returns its output.
+func e2eProviderDown(t *gotesting.T, provs []e2eProvider, files []e2eFile, group string) string {
+	t.Helper()
+	dir := t.TempDir()
+	e2eWriteNZB(t, filepath.Join(dir, "job.nzb"), files)
+	cmd := e2eCmd(t, dir, provs, "-nzb", "job.nzb", "-cd", "cache")
+	out, _ := cmd.CombinedOutput()
+	if code := cmd.ProcessState.ExitCode(); code != 1 || !strings.Contains(string(out), "gave up (providerDown): provider group '"+group+"'") {
+		t.Errorf("exit code %d, want 1 and group %s reported as down\n%s", code, group, e2eTail(out))
+	}
+	return string(out)
+}
+
+// b goes away during the check: most articles are never refreshed there. That was reported as done.
+func TestE2EProviderGoesAway(t *gotesting.T) {
+	files := []e2eFile{e2eMakeFile("away.bin", yenc.Random, 30*1000, 1000, 1, yenc.Options{})}
+	a, _ := e2eReader(t, "a", files, fakeserver.Faults{}, nil)
+	b := e2eProv("b", fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, func(string) bool { return true }),
+		StoreOpts: fakeserver.StoreOptions{BeforeReply: e2eOnNth("STAT", 4, func(c *fakeserver.Conn) { go c.Server().Close() })},
+		Faults:    fakeserver.Faults{Delay: map[string]time.Duration{"STAT": 30 * time.Millisecond}}}), true)
+	b.MaxConnErrors = 1
+	e2eProviderDown(t, []e2eProvider{a, b}, files, "b")
 }
