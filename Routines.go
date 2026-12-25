@@ -61,12 +61,15 @@ func (s *SESSION) GoCheckRoutine(wid int, provider *Provider, item *segmentChanI
 	}
 
 	code, msg, err := CMD_STAT(connitem, item)
-	if code == 0 && err != nil {
-		// connection problem, closed?
-		item.FlagError(provider.id)
+	if err != nil {
+		// connection problem, closed? Or a reply that says nothing about the article (400, 503, ...):
+		// code 0, so checkItem tries again on a new conn and never records it as missing
+		if code == 0 {
+			item.FlagError(provider.id)
+		}
 		provider.ConnPool.CloseConn(connitem, sharedCC) // close conn on error
 		dlog(always, "WARN checking seg.Id='%s' failed @ '%s' code=%d msg='%s' err='%v'", item.segment.ID, provider.Name, code, msg, err)
-		return code, err
+		return 0, err
 	}
 
 	item.mux.Lock() // LOCK item for switch
@@ -115,13 +118,6 @@ func (s *SESSION) GoCheckRoutine(wid int, provider *Provider, item *segmentChanI
 				// 451: DMCA on this provider
 				item.dmcaOn[id] = true
 				err = nil // reset error
-
-			default:
-				// uknown code
-				dlog(always, "GoCheckRoutine CMD_STAT seg.Id='%s' code=%d err='%v' @ '%s'", item.segment.ID, code, err, provider.Name)
-				item.ignoreDlOn[id] = true
-				item.missingOn[id] = true
-				item.errorOn[id] = true
 			}
 		}
 

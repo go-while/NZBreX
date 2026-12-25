@@ -66,3 +66,31 @@ func TestE2EGroupAccountDown(t *gotesting.T) {
 		})
 	}
 }
+
+// One "400" to a STAT, after which the server closes the connection, says
+// nothing about the article: it is asked again, and refreshed.
+func TestE2EStatOddReply(t *gotesting.T) {
+	files := []e2eFile{e2eMakeFile("odd.bin", yenc.Random, 1000, 1000, 1, yenc.Options{})}
+	opts := fakeserver.StoreOptions{ReaderOnly: true, BeforeReply: e2eOnNth("STAT", 1, func(c *fakeserver.Conn) {
+		_ = c.WriteLines("400 closing")
+		_ = c.Raw().Close()
+	})}
+	srvA := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, nil), StoreOpts: opts})
+	stB := e2eStore(files, func(string) bool { return true })
+	srvB := fakeserver.New(t, fakeserver.Options{Store: stB})
+	out := e2eRun(t, t.TempDir(), []e2eProvider{e2eProv("a", srvA, false), e2eProv("b", srvB, true)}, files)
+	if n := len(stB.Posted()); n != 1 || !strings.Contains(out, "avail: 1 | miss: 0 | dl: 1 | up: 0 | @ 'a'") {
+		t.Errorf("b got %d posts, want 1, and a must have the article\n%s", n, e2eTail([]byte(out)))
+	}
+}
+
+// An account that refuses every STAT: the run ends, and nothing is reported as missing.
+func TestE2EStatRefused(t *gotesting.T) {
+	files := e2eFiles()
+	srv := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, nil), StoreOpts: fakeserver.StoreOptions{ReaderOnly: true},
+		Faults: fakeserver.Faults{Override: map[string][]string{"STAT": {"502 Access denied"}}}})
+	out := e2eRun(t, t.TempDir(), []e2eProvider{e2eProv("a", srv, false)}, files, "-checkonly")
+	if !strings.Contains(out, "avail: 0 | miss: 0 | @ 'a'") {
+		t.Errorf("refused articles reported as missing\n%s", e2eTail([]byte(out)))
+	}
+}
