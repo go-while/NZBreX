@@ -24,7 +24,7 @@ func e2eReader(t *gotesting.T, name string, files []e2eFile, f fakeserver.Faults
 }
 
 // a is the only source of an article that b lacks. One dropped connection does not lose the
-// article; when each download fails, the third is the last one and the run ends normally.
+// article; when each download fails, the third is the last one and the run fails.
 func TestE2EOnlySourceDropsConn(t *gotesting.T) {
 	files := []e2eFile{e2eMakeFile("drop.bin", yenc.Random, 3000, 1000, 1, yenc.Options{})}
 	missing := files[0].ids[1]
@@ -42,7 +42,12 @@ func TestE2EOnlySourceDropsConn(t *gotesting.T) {
 			a, srvA := e2eReader(t, "a", files, c.faults, c.hook)
 			stB := e2eStore(files, func(id string) bool { return id == missing })
 			b := e2eProv("b", fakeserver.New(t, fakeserver.Options{Store: stB}), true)
-			out := e2eRun(t, t.TempDir(), []e2eProvider{a, b}, files)
+			var out string
+			if provs := []e2eProvider{a, b}; c.posted == 0 {
+				out = e2eGaveUp(t, provs, files, "errors")
+			} else {
+				out = e2eRun(t, t.TempDir(), provs, files)
+			}
 			if asked, posted := srvA.Count("ARTICLE"), len(stB.Posted()); asked != c.asked || posted != c.posted {
 				t.Errorf("%d ARTICLE and %d posts, want %d and %d\n%s", asked, posted, c.asked, c.posted, e2eTail([]byte(out)))
 			}
@@ -84,7 +89,7 @@ func TestE2EGroupAccountNeverStarts(t *gotesting.T) {
 	t.Run("a1 fails", func(t *gotesting.T) {
 		t.Parallel()
 		a1, srv := e2eReader(t, "a1", files, fakeserver.Faults{DropInMultiline: map[string]int{"ARTICLE": 3}}, nil)
-		out := e2eRun(t, t.TempDir(), provs(a1), files)
+		out := e2eGaveUp(t, provs(a1), files, "errors")
 		if n := srv.Count("ARTICLE"); n != maxItemFails {
 			t.Errorf("%d ARTICLE, want %d\n%s", n, maxItemFails, e2eTail([]byte(out)))
 		}
@@ -95,7 +100,7 @@ func TestE2EGroupAccountNeverStarts(t *gotesting.T) {
 			_ = c.Raw().Close() // before the reply
 			go c.Server().Close()
 		}))
-		e2eProviderDown(t, provs(a1), files, "a")
+		e2eGaveUp(t, provs(a1), files, "providerDown): provider group 'a'")
 	})
 }
 
@@ -139,15 +144,15 @@ func TestDownload430Race(t *gotesting.T) {
 	divider.Wait()
 }
 
-// e2eProviderDown runs NZBreX, wants it to fail because all of group went down, and returns its output.
-func e2eProviderDown(t *gotesting.T, provs []e2eProvider, files []e2eFile, group string) string {
+// e2eGaveUp runs NZBreX, wants it to fail for that reason, and returns its output.
+func e2eGaveUp(t *gotesting.T, provs []e2eProvider, files []e2eFile, reason string) string {
 	t.Helper()
 	dir := t.TempDir()
 	e2eWriteNZB(t, filepath.Join(dir, "job.nzb"), files)
 	cmd := e2eCmd(t, dir, provs, "-nzb", "job.nzb", "-cd", "cache")
 	out, _ := cmd.CombinedOutput()
-	if code := cmd.ProcessState.ExitCode(); code != 1 || !strings.Contains(string(out), "gave up (providerDown): provider group '"+group+"'") {
-		t.Errorf("exit code %d, want 1 and group %s reported as down\n%s", code, group, e2eTail(out))
+	if code := cmd.ProcessState.ExitCode(); code != 1 || !strings.Contains(string(out), "gave up ("+reason) {
+		t.Errorf("exit code %d, want 1 and the reason %s\n%s", code, reason, e2eTail(out))
 	}
 	return string(out)
 }
@@ -160,5 +165,26 @@ func TestE2EProviderGoesAway(t *gotesting.T) {
 		StoreOpts: fakeserver.StoreOptions{BeforeReply: e2eOnNth("STAT", 4, func(c *fakeserver.Conn) { go c.Server().Close() })},
 		Faults:    fakeserver.Faults{Delay: map[string]time.Duration{"STAT": 30 * time.Millisecond}}}), true)
 	b.MaxConnErrors = 1
-	e2eProviderDown(t, []e2eProvider{a, b}, files, "b")
+	e2eGaveUp(t, []e2eProvider{a, b}, files, "providerDown): provider group 'b'")
+}
+
+// b goes away with fewer commands left to fail than it has conns: the others still count as
+// open, so b is not marked down. An article that it never got was reported as done.
+func TestE2EProviderGoesAwayLate(t *gotesting.T) {
+	files := []e2eFile{e2eMakeFile("late.bin", yenc.Random, 2000, 1000, 1, yenc.Options{})}
+	for _, atCheck := range []bool{false, true} {
+		t.Run(map[bool]string{false: "before the upload", true: "at the last check"}[atCheck], func(t *gotesting.T) {
+			t.Parallel()
+			o := fakeserver.Options{Store: e2eStore(files, func(id string) bool { return id == files[0].ids[1] })}
+			if atCheck {
+				o.StoreOpts.BeforeReply = e2eOnNth("STAT", 2, func(c *fakeserver.Conn) { go c.Server().Close() })
+				o.Faults.Delay = map[string]time.Duration{"STAT": 100 * time.Millisecond}
+			}
+			srvB := fakeserver.New(t, o)
+			a, _ := e2eReader(t, "a", files, fakeserver.Faults{}, e2eOnNth("ARTICLE", 1, func(*fakeserver.Conn) { srvB.Close() }))
+			b := e2eProv("b", srvB, true)
+			b.MaxConns, b.MaxConnErrors = 5, 1
+			e2eGaveUp(t, []e2eProvider{a, b}, files, "errors")
+		})
+	}
 }

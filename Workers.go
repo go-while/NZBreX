@@ -676,6 +676,7 @@ func (s *SESSION) markCheckFailed(item *segmentChanItem, provider *Provider) {
 		item.errorOn[id] = true
 		item.ignoreDlOn[id] = true
 	}
+	item.checkFailed = true
 	item.mux.Unlock()
 	// a down provider was logged once by markDown
 	dlog(!provider.isDown() || cfg.opt.DebugCR, "WARN check seg.Id='%s' failed on group '%s', marked as error there", item.segment.ID, provider.Group)
@@ -710,6 +711,30 @@ func (item *segmentChanItem) countUpFail(providerId int) int {
 	}
 	item.upFails[providerId]++
 	return item.upFails[providerId]
+}
+
+// gaveUp reports whether the work on the item ended with errors, not with an answer about the
+// article: a check, all uploads to a provider or all downloads from the last source failed.
+// An upload to any provider settles the item.
+func (item *segmentChanItem) gaveUp() bool {
+	item.mux.RLock()
+	defer item.mux.RUnlock()
+	if item.flagisUP {
+		return false
+	}
+	for _, n := range item.upFails {
+		if n >= maxItemFails {
+			return true
+		}
+	}
+	if !item.flagisDL && !item.flagCache {
+		for _, n := range item.downFails {
+			if n >= maxItemFails {
+				return true
+			}
+		}
+	}
+	return item.checkFailed
 }
 
 func (item *segmentChanItem) FlagError(providerId int) {
@@ -1588,6 +1613,14 @@ forever:
 	} else if s.unfinished == "" && s.downGroup() != "" {
 		// markDown: a conn was wanted there and none could be had, so something was not done
 		s.unfinished = "providerDown"
+	} else if s.unfinished == "" {
+		// a provider may be gone without being down: markDown waits until no conn to it is open
+		for _, item := range s.segmentList {
+			if item.gaveUp() {
+				s.unfinished = "errors"
+				dlog(always, "WARN [DV] gave up on seg.Id='%s' after errors", item.segment.ID)
+			}
+		}
 	}
 
 	dlog(cfg.opt.DebugWorker, "%s\n   WorkDivider quit: closeCase='%s'", logstring, closeCase)

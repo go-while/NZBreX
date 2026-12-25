@@ -6,6 +6,7 @@ package main
 import (
 	"errors"
 	"net"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -53,17 +54,26 @@ func TestE2EGroupAccountDown(t *gotesting.T) {
 			provs := []e2eProvider{account("a1", 1, all), account("a2", 2, true)}
 			stC := e2eStore(files, func(string) bool { return true })
 			provs = append(provs, e2eProv("c", fakeserver.New(t, fakeserver.Options{Store: stC}), true))
-			lost := 2 // one article in hand per connection of a2
 			if all {
-				lost = 0
 				srvD := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, nil), StoreOpts: fakeserver.StoreOptions{ReaderOnly: true}})
 				provs = append(provs, e2eProv("d", srvD, false))
 			}
 			var out string
+			lost := 0
 			if all {
-				out = e2eProviderDown(t, provs, files, "a")
+				out = e2eGaveUp(t, provs, files, "providerDown): provider group 'a'")
 			} else {
-				out = e2eRun(t, t.TempDir(), provs, files)
+				dir := t.TempDir()
+				e2eWriteNZB(t, filepath.Join(dir, "job.nzb"), files)
+				cmd := e2eCmd(t, dir, provs, "-nzb", "job.nzb", "-cd", "cache")
+				b, _ := cmd.CombinedOutput()
+				// the article in hand on each connection of a2 may be lost: then the run fails
+				if out = string(b); strings.Contains(out, "gave up (errors)") {
+					lost = 2
+				}
+				if code := cmd.ProcessState.ExitCode(); (code != 0) != (lost > 0) || (len(stC.Posted()) < parts) != (lost > 0) {
+					t.Errorf("exit code %d with %d of %d articles delivered\n%s", code, len(stC.Posted()), parts, e2eTail(b))
+				}
 			}
 
 			if !strings.Contains(out, "provider 'a2' is down") || strings.Contains(out, "provider 'a1' is down") != all {

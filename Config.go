@@ -221,6 +221,7 @@ type segmentChanItem struct {
 	dmcaOn           map[int]bool                     // [provider.id]bool
 	downFails        map[string]int                   // [provider.Group] failed downloads there, see flagDownFailed
 	upFails          map[int]int                      // [provider.id] failed uploads there, see countUpFail
+	checkFailed      bool                             // on some provider group the check could not be done
 	article          []string                         // contains the downloaded segment/article
 	head             []string                         // contains the head
 	body             []string                         // contains the body

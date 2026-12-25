@@ -93,8 +93,9 @@ type SESSION struct {
 	bootedWorkers         int               // counts how many workers have been booted
 	// unfinished says why GoWorkDivider quit with work left: "stopped" (stop() was called), or it
 	// gave up: "noworkers", "checkersGone", "noProgress", "forceQuit". "providerDown": it settled
-	// every article, but without some provider group, whose accounts all went down. Empty: every
-	// article is settled, which includes those that are dead or failed.
+	// every article, but without some provider group, whose accounts all went down. "errors": the
+	// tries for some articles all failed (see gaveUp). Empty: every article is settled, which
+	// includes those that no provider has or takes.
 	// Written by the divider only, read after waitDividerDone.Wait().
 	unfinished string
 } // end type SESSION struct
@@ -279,7 +280,7 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 						make(map[int]bool, len(s.providerList)),
 						make(map[int]bool, len(s.providerList)),
 						make(map[int]bool, len(s.providerList)),
-						nil, nil, // downFails, upFails: made with the first failure
+						nil, nil, false, // downFails, upFails (made with the first failure), checkFailed
 						[]string{}, []string{}, []string{}, // []string fields
 						false, false, false, false, false, false, false, false, false, false, // bool fields
 						0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0} // int fields
@@ -421,6 +422,9 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 	// "stopped" is no error here: the callers know when they stopped it
 	if s.unfinished == "providerDown" {
 		return fmt.Errorf("error LaunchSession: gave up (providerDown): provider group '%s' went down, articles were not checked or not refreshed there", s.downGroup())
+	}
+	if s.unfinished == "errors" {
+		return fmt.Errorf("error LaunchSession: gave up (errors): connection or server errors ended the work on some articles, the log lists them")
 	}
 	if s.unfinished != "" && s.unfinished != "stopped" {
 		return fmt.Errorf("error LaunchSession: gave up (%s): %d of %d articles were checked on every provider",
