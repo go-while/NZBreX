@@ -326,3 +326,39 @@ func TestYencModesTextLikeUuencode(t *gotesting.T) {
 		yencModesAccept(t, text, bytes.Replace(good, []byte("=ybegin "), []byte(text+"\r\n=ybegin "), 1))
 	}
 }
+
+// checkSent wants article sent as want, by CMD_POST and by CMD_IHAVE. A Date
+// header that is not older than a minute reads "Date: NOW" in want.
+func checkSent(t *gotesting.T, name string, article []string, want string) {
+	t.Helper()
+	for _, c := range []struct {
+		send    func(*ConnItem, *segmentChanItem) (int, string, uint64, error)
+		replies string
+	}{{CMD_POST, "340 send it\r\n240 ok\r\n"}, {CMD_IHAVE, "335 send it\r\n235 ok\r\n"}} {
+		conn := memConn{bytes.NewReader([]byte(c.replies))}
+		var out bytes.Buffer
+		item := testItem("<a@b>")
+		item.article = article
+		code, _, _, err := c.send(&ConnItem{c: &ConnPool{provider: &Provider{Name: "fake"}}, conn: conn, srvtp: textproto.NewConn(conn), writer: bufio.NewWriter(&out)}, item)
+		if err != nil {
+			t.Fatalf("%s: code=%d err=%v", name, code, err)
+		}
+		lines := strings.Split(out.String(), "\r\n")
+		for i, l := range lines {
+			if d, err := time.Parse("Date: "+time.RFC1123Z, l); err == nil && time.Since(d) < time.Minute {
+				lines[i] = "Date: NOW"
+			}
+		}
+		if got := strings.Join(lines, "\n"); got != want {
+			t.Errorf("%s (reply %d): sent\n%s\nwant\n%s", name, code, got, want)
+		}
+	}
+}
+
+// Header names have no case: "NNTP-Posting-Host:" is on the list as "Nntp-".
+func TestCleanHeadersIgnoresCase(t *gotesting.T) {
+	yencModesSetup(t)
+	cfg.opt.CleanHeaders = true
+	_, item := readAs(yencMode{}, 0, "NNTP-Posting-Host: h\r\n\tfolded\r\ndate: old\r\nPATH: p\r\nx: kept\r\nMessage-ID: <a@b>\r\nSubject: s\r\n folded\r\n\r\ndate: body\r\n.\r\n")
+	checkSent(t, "other spellings", item.article, "x: kept\nMessage-ID: <a@b>\nSubject: s\n folded\nDate: NOW\nPath: not-for-mail\n\ndate: body\n.\n")
+}

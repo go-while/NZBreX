@@ -327,7 +327,7 @@ func LoadHeadersFromFile(path string) ([]string, error) {
 	hasDate := false
 	for _, line := range lines {
 		for _, hdr := range needHeaders {
-			if strings.HasPrefix(line, hdr) {
+			if headerIs(line, hdr) {
 				dlog(always, "ERROR can not load header '%s' to cleanup!", hdr)
 				os.Exit(1)
 			}

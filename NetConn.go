@@ -332,6 +332,11 @@ func CMD_POST(connitem *ConnItem, item *segmentChanItem) (int, string, uint64, e
 	return code, msg, txb, fmt.Errorf("error in CMD_POST uncatched return: code=%d msg='%s' err='%v'", code, msg, err)
 } // end func CMD_POST
 
+// headerIs reports whether a header line starts with name ("Date:", "X-"). Header names have no case.
+func headerIs(line, name string) bool {
+	return len(line) >= len(name) && strings.EqualFold(line[:len(name)], name)
+}
+
 // readDotLines reads lines from the textproto.Conn until it encounters a single dot (.) line.
 // It processes the lines according to the specified command (what) and returns the response code,
 // the number of bytes read (rxb), the content as a slice of strings, and any error encountered.
@@ -525,7 +530,7 @@ readlines:
 				// ignore headers from cleanHeader slice. Only for re-uploads: the proxy
 				// relays articles unchanged (stripping broke signatures over those headers).
 				for _, key := range cleanHeader {
-					if strings.HasPrefix(line, key) {
+					if headerIs(line, key) {
 						ignoreNextContinuedLine = true
 						dlog(cfg.opt.DebugARTICLE, "cleanHeader: seg.ID='%s' ignore key='%s'", item.segment.ID, key)
 						// will not append this and ignore any following continued spaced line(s)
