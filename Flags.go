@@ -162,7 +162,10 @@ func ParseFlags() {
 		if Ausername == "auto" && Apassword == "auto" {
 			dlog(always, "-proxyadduser: auto generated credentials: username='%s' password='%s'", username, password)
 		}
-		maxconns, err1 := strconv.Atoi(parts[2])
+		maxconns, err := parseProxyMaxConns(parts[2])
+		if err != nil {
+			log.Fatalf("-proxyadduser: %v", err)
+		}
 		expiresStr := strings.TrimSpace(parts[3])
 		var expires int64
 		if strings.HasSuffix(expiresStr, "d") {
@@ -184,9 +187,9 @@ func ParseFlags() {
 			}
 			expires = time.Now().Add(time.Duration(minutes) * time.Minute).Unix()
 		} else {
-			expiresInt, err2 := strconv.ParseInt(parts[3], 10, 64)
-			if err1 != nil || err2 != nil {
-				log.Fatalf("-proxyadduser: invalid maxconns or expires: maxconns='%s' expires='%s'", parts[2], parts[3])
+			expiresInt, err := strconv.ParseInt(parts[3], 10, 64)
+			if err != nil {
+				log.Fatalf("-proxyadduser: invalid expires: '%s'", parts[3])
 			}
 			expires = expiresInt
 		}
@@ -517,6 +520,16 @@ func addWebUser(spec string) {
 	if auto {
 		dlog(always, "-webadduser: auto generated credentials: username='%s' password='%s'", username, password)
 	}
+}
+
+// parseProxyMaxConns reads the maxconns field of -proxyadduser. 0 means no limit,
+// so an unreadable field must not become 0.
+func parseProxyMaxConns(field string) (int, error) {
+	n, err := strconv.Atoi(strings.TrimSpace(field))
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("invalid maxconns %q: want a number, 0 means no limit", field)
+	}
+	return n, nil
 }
 
 // setupCoreLimiters fills core_chan and async_core_chan once at startup.

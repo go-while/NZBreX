@@ -46,3 +46,19 @@ func TestYencOutputNeedsCrc32(t *gotesting.T) {
 		}
 	}
 }
+
+// maxconns 0 means no limit: a field that is not a number must not become 0.
+func TestParseProxyMaxConns(t *gotesting.T) {
+	for _, c := range []struct {
+		in   string
+		want int
+		ok   bool
+	}{
+		{"4", 4, true}, {" 4 ", 4, true}, {"0", 0, true},
+		{"4x", 0, false}, {"", 0, false}, {" ", 0, false}, {"-1", 0, false},
+	} {
+		if got, err := parseProxyMaxConns(c.in); got != c.want || (err == nil) != c.ok {
+			t.Errorf("%q: got %d, err=%v; want %d, ok=%v", c.in, got, err, c.want, c.ok)
+		}
+	}
+}
