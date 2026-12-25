@@ -763,7 +763,7 @@ func (s *SESSION) hasUploadTarget(item *segmentChanItem) bool {
 } // end func hasUploadTarget
 
 // retireNoUploadTarget returns the mem slot of an item that will never be uploaded,
-// and drops its article when nothing else needs it (cache written or off).
+// and drops its article when nothing else needs it (cache written, failed or off).
 func (s *SESSION) retireNoUploadTarget(item *segmentChanItem) {
 	retireItem("DV:noUploadTarget", item)
 } // end func retireNoUploadTarget
@@ -771,7 +771,7 @@ func (s *SESSION) retireNoUploadTarget(item *segmentChanItem) {
 func retireItem(who string, item *segmentChanItem) {
 	item.mux.Lock()
 	locked := item.memlocked > 0
-	if !cacheON || item.flagCache {
+	if !cacheON || item.flagCache || item.cacheFailed {
 		item.article = nil // free memory, also if the slot went back earlier (the yenc writer has its own data)
 	}
 	item.mux.Unlock()
@@ -794,7 +794,7 @@ func (s *SESSION) retireAfterDownload(item *segmentChanItem) {
 		item.mux.Unlock()
 		return // the upload returns the slot
 	}
-	now := !cacheON || item.flagCache
+	now := !cacheON || item.flagCache || item.cacheFailed
 	if !now {
 		item.retireWhenCached = true
 	}
@@ -807,10 +807,9 @@ func (s *SESSION) retireAfterDownload(item *segmentChanItem) {
 // afterCacheWrite is called by the cache writer after each item: see retireAfterDownload.
 func afterCacheWrite(item *segmentChanItem) {
 	item.mux.Lock()
-	retire := item.retireWhenCached && item.flagCache
-	if retire {
-		item.retireWhenCached = false
-	}
+	item.cacheFailed = !item.flagCache
+	retire := item.retireWhenCached
+	item.retireWhenCached = false
 	item.mux.Unlock()
 	if retire {
 		retireItem("CW:noUploadTarget", item)
@@ -1517,6 +1516,20 @@ forever:
 	} // end forever
 	if s.unfinished != "" && s.stopped() {
 		s.unfinished = "stopped" // stop() came during the last round: the routines it ended look like a give-up
+	}
+	if s.unfinished == "" && (cfg.opt.DlAll || cfg.opt.DlMissing) {
+		notCached := 0
+		for _, item := range s.segmentList {
+			item.mux.RLock()
+			if item.cacheFailed {
+				notCached++
+			}
+			item.mux.RUnlock()
+		}
+		if notCached > 0 {
+			dlog(always, "WARN [DV] %d downloaded articles could not be written to the cache", notCached)
+			s.unfinished = "notCached"
+		}
 	}
 
 	dlog(cfg.opt.DebugWorker, "%s\n   WorkDivider quit: closeCase='%s'", logstring, closeCase)

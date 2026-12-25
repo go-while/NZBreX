@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-while/NZBreX/yenc"
 	"github.com/go-while/go-loggedrwmutex"
+	"github.com/go-while/nntp-testkit/fakeserver"
 	"github.com/javi11/nzbparser"
 )
 
@@ -191,5 +192,49 @@ func TestCacheWriterEndsSession(t *gotesting.T) {
 	wantFile(t, art, "line 1\nline 2\n")
 	if s.unfinished != "" {
 		t.Errorf("unfinished=%q, want none", s.unfinished)
+	}
+}
+
+// An article that cannot be stored leaves the memory as well, whether the cache
+// write or the download routine is done first.
+func TestCacheWriterFailedWrite(t *gotesting.T) {
+	for _, writeFirst := range []bool{false, true} {
+		c, item, art := testCache(t)
+		if err := os.WriteFile(filepath.Dir(art), nil, 0o644); err != nil { // no directory for it
+			t.Fatal(err)
+		}
+		item.missingOn = map[int]bool{}
+		memlim.MemLockWait(item, "test", nil)
+		c.Add2Cache(item)
+		if writeFirst {
+			runCacheWriter(c)
+		}
+		item.s.retireAfterDownload(item)
+		if !writeFirst {
+			runCacheWriter(c)
+		}
+		if used, _ := memlim.Usage(); used != 0 || len(item.article) > 0 {
+			t.Errorf("writeFirst=%t: %d slots used, %d lines in memory, want 0", writeFirst, used, len(item.article))
+		}
+	}
+}
+
+// A -dlall run that cannot write to the cache fails. It was reported as done.
+func TestE2ECacheWriteFails(t *gotesting.T) {
+	srv := fakeserver.New(t, fakeserver.Options{Store: e2eStore(e2eFiles(), nil), StoreOpts: fakeserver.StoreOptions{ReaderOnly: true}})
+	dir := t.TempDir()
+	e2eWriteNZB(t, filepath.Join(dir, "job.nzb"), e2eFiles())
+	if err := os.Mkdir(filepath.Join(dir, "cache"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testCache(t) // SHA256str returns "" without a cache
+	// a file where the directory of this NZB has to be
+	if err := os.WriteFile(filepath.Join(dir, "cache", SHA256str("job.nzb")), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := e2eCmd(t, dir, []e2eProvider{e2eProv("a", srv, false)}, "-nzb", "job.nzb", "-cd", "cache", "-dlall")
+	out, _ := cmd.CombinedOutput()
+	if code := cmd.ProcessState.ExitCode(); code != 1 || !strings.Contains(string(out), "gave up (notCached)") {
+		t.Errorf("exit code %d, want 1 and the reason\n%s", code, e2eTail(out))
 	}
 }

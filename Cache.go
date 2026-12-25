@@ -251,7 +251,12 @@ func (c *Cache) CacheWriter(item *segmentChanItem, article []string) (wrote_byte
 		dlog(always, "ERROR CacheWriter OpenFile err='%v'", err)
 		return 0
 	}
-	defer file.Close() // for the error returns
+	defer func() {
+		if wrote_bytes == 0 { // error return
+			file.Close()
+			os.Remove(filename_tmp)
+		}
+	}()
 
 	datawriter := bufio.NewWriterSize(file, DefaultCacheWriteBuffer)
 	for _, line := range article {
@@ -274,7 +279,8 @@ func (c *Cache) CacheWriter(item *segmentChanItem, article []string) (wrote_byte
 		return 0
 	}
 
-	if err := os.Rename(filename_tmp, filename); err != nil {
+	// it exists: the NZB lists the article twice, and another writer was faster
+	if err := os.Rename(filename_tmp, filename); err != nil && !FileExists(filename) {
 		dlog(always, "ERROR GoCacheWriter move .tmp failed err='%v'", err)
 		return 0
 	}
