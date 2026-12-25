@@ -86,6 +86,11 @@
             try {
                 const response = await fetch('/api/stats');
                 const data = await response.json();
+                if (!response.ok) { // e.g. 429 while this address is blocked
+                    document.getElementById('jobsList').innerHTML =
+                        `<div class="alert alert-warning text-center">Can't load the statistics: ${escapeHtml(data.error || 'error ' + response.status)}</div>`;
+                    return;
+                }
                 updateStats(data);
             } catch (error) {
                 console.error('Failed to fetch stats:', error);

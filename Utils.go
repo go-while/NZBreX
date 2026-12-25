@@ -231,10 +231,6 @@ func (cfg *Config) loadProviderList(s *SESSION, workerWGconnEstablish *sync.Wait
 		Name := providers[n].Name
 		if providernames[Name] {
 			// duplicate provider Name
-			// release the workerWGconnEstablish counts taken for the providers loaded so far
-			for range providerList {
-				workerWGconnEstablish.Done()
-			}
 			return fmt.Errorf("error in loadProviderList duplicate provider.Name='%s' (n=%d) in config", Name, n)
 		}
 		providernames[Name] = true
@@ -251,8 +247,8 @@ func (cfg *Config) loadProviderList(s *SESSION, workerWGconnEstablish *sync.Wait
 			groupFirst[Group] = &providers[n]
 		}
 		if err := groupConflict(groupFirst[Group], &providers[n]); err != nil {
-			dlog(always, "ERROR loadProviderList %v", err)
-			os.Exit(1)
+			// not os.Exit: with -web or -nzbdir only this job fails
+			return fmt.Errorf("error in loadProviderList %w", err)
 		}
 
 		if !slices.Contains(providerGroups, Group) {
@@ -262,17 +258,19 @@ func (cfg *Config) loadProviderList(s *SESSION, workerWGconnEstablish *sync.Wait
 
 		// every session gets its own copy of each provider
 		p := &providers[n]
-		// provider is ready to connect
 		p.id = id
 		p.mux = &loggedrwmutex.LoggedSyncRWMutex{Name: p.Name}
+		providerList = append(providerList, p)
+		id++
+	}
+	// only now that the whole list is good: a pool starts goroutines
+	for _, p := range providerList {
 		// Add before NewConnPool: its Speedmeter and WatchOpenConnsThread goroutines
 		// call workerWGconnEstablish.Wait() right away.
 		// Released once per provider by GoBootWorkers, or by LaunchSession for proxy sessions.
 		workerWGconnEstablish.Add(1)
 		NewConnPool(s, p, workerWGconnEstablish)
-		providerList = append(providerList, p)
-		dlog(cfg.opt.Debug, "CFG Loaded Provider (id=%d) '%s'", id, p.Name)
-		id++
+		dlog(cfg.opt.Debug, "CFG Loaded Provider (id=%d) '%s'", p.id, p.Name)
 	}
 	s.mux.Lock()
 	s.providerList = providerList

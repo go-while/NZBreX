@@ -339,6 +339,10 @@ loop:
 				if err != nil {
 					return nDst, nSrc, fmt.Errorf("[rapidyenc] UUdecode error: %w", err)
 				}
+				if len(decoded) > len(dst)-nDst {
+					// a line without its trailing spaces is shorter than its data: again with an empty dst
+					return nDst, nSrc - (endOfLine + 2), transform.ErrShortDst
+				}
 				if decoded != nil {
 					nDst += copy(dst[nDst:], decoded)
 					d.actualSize += int64(len(decoded))
@@ -616,7 +620,11 @@ func UUdecode(line []byte) ([]byte, error) {
 	if encLen == 0 {
 		return []byte{}, nil
 	}
-	decoded := make([]byte, 0, encLen)
+	// a space encodes 0, and some software strips spaces from the end of a line
+	if missing := 1 + (encLen+2)/3*4 - len(line); missing > 0 {
+		line = append(bytes.Clone(line), bytes.Repeat([]byte{' '}, missing)...)
+	}
+	decoded := make([]byte, 0, encLen+2)
 	i := 1
 	for encLen > 0 && i+4 <= len(line) {
 		// Each group of 4 chars encodes 3 bytes

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	tst "testing"
@@ -119,5 +120,34 @@ func TestLoadProviderListSkipsEmptyHost(t *tst.T) {
 	}
 	if n := len(s.providerList); n == 0 || s.providerList[n-1].Name != "b" {
 		t.Errorf("provider b is missing: %v", s.providerList)
+	}
+}
+
+// A bad provider.json is an error of this job: it ended the whole web server, and the
+// pools made before the bad entry kept their goroutines.
+func TestLoadProviderListBadConfig(t *tst.T) {
+	testCfg()
+	old := cfg.opt.ProvFile
+	defer func() { cfg.opt.ProvFile = old }()
+	cfg.opt.ProvFile = filepath.Join(t.TempDir(), "provider.json")
+	for want, second := range map[string]string{
+		"duplicate":  `"Name":"a"`,
+		"NoDownload": `"Name":"b","Group":"a","NoDownload":true`,
+		"NoUpload":   `"Name":"b","Group":"a","NoUpload":true`,
+	} {
+		js := `[{"Enabled":true,"Name":"a","Host":"127.0.0.1","Port":119,"MaxConns":1},
+			{"Enabled":true,` + second + `,"Host":"127.0.0.1","Port":119,"MaxConns":1}]`
+		if err := os.WriteFile(cfg.opt.ProvFile, []byte(js), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s := &SESSION{mux: &loggedrwmutex.LoggedSyncRWMutex{Name: "TEST"}, stopChan: make(chan struct{})}
+		before := runtime.NumGoroutine()
+		// the wait group is never released: a goroutine of a pool would stay
+		if err := cfg.loadProviderList(s, new(sync.WaitGroup)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err=%v", want, err)
+		}
+		if n := runtime.NumGoroutine() - before; n > 0 {
+			t.Errorf("%s: %d goroutines left", want, n)
+		}
 	}
 }

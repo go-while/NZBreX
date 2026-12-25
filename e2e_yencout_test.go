@@ -73,6 +73,17 @@ func TestE2EMergeSameName(t *gotesting.T) {
 	e2eCheckMerged(t, dir, files, out)
 }
 
+// A file named like a part of another one: both are merged.
+func TestE2EMergeNamedLikeAPart(t *gotesting.T) {
+	files := e2eSameName()
+	files[1].name = "x.bin.2" // the parts of x.bin: x.bin.1, x.bin.2, x.bin.3
+	srv := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, nil), StoreOpts: fakeserver.StoreOptions{ReaderOnly: true}})
+	dir := t.TempDir()
+	out := e2eRun(t, dir, []e2eProvider{e2eProv("a", srv, false)}, files, "-dlall", "-crc32", "-yencout", "-yencmerge")
+	files[1].name = "2-x.bin.2"
+	e2eCheckMerged(t, dir, files, out)
+}
+
 // Another NZB with the same name and the same file name in it gets its own file, not
 // the parts of the first one.
 func TestE2EMergeSameNZBName(t *gotesting.T) {

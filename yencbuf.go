@@ -37,8 +37,8 @@ func putYencBuf(b *[]byte) {
 }
 
 // readAllDecoded reads everything d decodes, straight into one slice (the
-// output is never longer than the input, so sizeHint is enough). io.EOF is the
-// normal end and not returned.
+// output is hardly ever longer than the input, so sizeHint is mostly enough).
+// io.EOF is the normal end and not returned.
 func readAllDecoded(d *rapidyenc.Decoder, sizeHint int) ([]byte, error) {
 	out := make([]byte, 0, sizeHint)
 	for {

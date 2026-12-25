@@ -148,6 +148,11 @@
             try {
                 const response = await fetch('/api/jobs');
                 const data = await response.json();
+                if (!response.ok) { // e.g. 429 while this address is blocked: the queue is not empty
+                    document.getElementById('jobsContainer').innerHTML =
+                        `<div class="alert alert-warning text-center">Can't load the jobs: ${escapeHtml(data.error || 'error ' + response.status)}</div>`;
+                    return;
+                }
                 renderJobs(data.jobs || []);
             } catch (error) {
                 console.error('Failed to load jobs:', error);

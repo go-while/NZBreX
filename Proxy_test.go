@@ -363,3 +363,32 @@ func TestProxyUnaskedProviderIsNot430(t *gotesting.T) {
 		}
 	}
 }
+
+// A provider's 400, 480 and 502 are about our connection to it: the client gets 503,
+// and after 400 (the server closes) the next command gets a new connection.
+func TestProxyKeepsProviderRefusals(t *gotesting.T) {
+	for _, refusal := range []string{"400 closing", "480 login", "502 no permission"} {
+		for _, line := range []string{"OVER 4", "HDR Lines 4", "NEXT"} {
+			for _, at := range []string{"GROUP alt.t", "OVER 4", "HDR Lines 4", "STAT 4", "NEXT"} {
+				replies := map[string]string{"GROUP alt.t": "211 3 4 6 alt.t", "STAT 4": "223 4 <a@b>", "NEXT": "223 5 <b@b>",
+					"OVER 4": "224 overview\n.", "HDR Lines 4": "225 headers\n."}
+				p := proxyUpstream(t, "a", replies)
+				cmd := proxySession(t, p)
+				if got := cmd("GROUP alt.t"); !strings.HasPrefix(got, "211") {
+					t.Fatalf("GROUP: %q", got)
+				}
+				asked := at == "GROUP alt.t" || at == line || line == "NEXT" && at == "STAT 4"
+				if !asked {
+					continue
+				}
+				replies[at] = refusal
+				if got := cmd(line); !strings.HasPrefix(got, "503") {
+					t.Errorf("%s, provider says %s to %s: got %q, want 503", line, refusal, at, got)
+				}
+				if n := len(p.ConnPool.pool); (n == 0) != strings.HasPrefix(refusal, "400") {
+					t.Errorf("%s, provider says %s to %s: %d connections in the pool", line, refusal, at, n)
+				}
+			}
+		}
+	}
+}

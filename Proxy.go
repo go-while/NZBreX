@@ -244,6 +244,23 @@ func upstreamCmd(connitem *ConnItem, format string, args ...any) (int, string, e
 	return code, msg, nil
 }
 
+// releaseConn hands a conn back after a status line. It is closed when it is broken
+// (code 0) and after 400: the server closes it then (RFC 3977 §3.2.1). It reports
+// whether the reply answers the request. If not, it is about our own connection or
+// login, and must not reach the client (480 makes a newsreader log in again).
+func releaseConn(provider *Provider, connitem *ConnItem, code int) bool {
+	if code == 0 || code == 400 {
+		provider.ConnPool.CloseConn(connitem, nil)
+	} else {
+		provider.ConnPool.ParkConn(0, connitem, "proxy")
+	}
+	switch code {
+	case 0, 400, 480, 483, 502:
+		return false
+	}
+	return true
+}
+
 var errReplyTooLarge = errors.New("upstream reply too large")
 
 // readDotLinesLimited reads a dot-terminated block of at most max bytes.
@@ -294,7 +311,9 @@ func upstreamBlock(provider *Provider, connitem *ConnItem, okCode int, format st
 			provider.ConnPool.CloseConn(connitem, nil)
 			return 503, "Unexpected reply from the provider", nil
 		}
-		provider.ConnPool.ParkConn(0, connitem, "proxy")
+		if !releaseConn(provider, connitem, code) {
+			return 0, "", nil
+		}
 		return code, msg, nil
 	}
 	lines, err := readDotLinesLimited(&connitem.srvtp.Reader, proxyMaxReplyBytes)
@@ -339,16 +358,14 @@ func (ps *ProxySession) unselectProvider() {
 // (closed, or parked with the client answered). answered: the client got a reply.
 func (ps *ProxySession) selectGroup(provider *Provider, connitem *ConnItem) (ok, answered bool) {
 	code, msg, _ := upstreamCmd(connitem, "GROUP %s", ps.Group)
-	if code == 0 {
-		provider.ConnPool.CloseConn(connitem, nil)
+	if code == 211 {
+		return true, false
+	}
+	if !releaseConn(provider, connitem, code) {
 		return false, false
 	}
-	if code != 211 {
-		provider.ConnPool.ParkConn(0, connitem, "proxy")
-		ps.reply("%d %s", code, msg)
-		return false, true
-	}
-	return true, false
+	ps.reply("%d %s", code, msg)
+	return false, true
 }
 
 // handleGroupCommand processes the GROUP command by selecting a newsgroup
@@ -371,12 +388,10 @@ func (ps *ProxySession) handleGroupCommand(args []string) {
 			continue
 		}
 		code, msg, _ := upstreamCmd(connitem, "GROUP %s", groupName)
-		if code == 0 {
-			provider.ConnPool.CloseConn(connitem, nil) // it used to be parked even when dead
+		if !releaseConn(provider, connitem, code) {
 			failed = true
 			continue
 		}
-		provider.ConnPool.ParkConn(0, connitem, "proxy")
 		parts := strings.Fields(msg) // 211 count low high group_name
 		if code != 211 || len(parts) < 4 {
 			failed = failed || code != 411
@@ -605,21 +620,17 @@ func (ps *ProxySession) handleNextOrLastCommand(isNext bool) {
 		}
 		// set the upstream's current article to ours, then move it
 		code, msg, _ := upstreamCmd(connitem, "STAT %d", ps.MsgNum)
-		if code == 0 {
-			provider.ConnPool.CloseConn(connitem, nil)
-			continue
-		}
 		if code != 223 {
-			provider.ConnPool.ParkConn(0, connitem, "proxy")
+			if !releaseConn(provider, connitem, code) {
+				continue
+			}
 			ps.reply("%d %s", code, msg)
 			return
 		}
 		code, msg, _ = upstreamCmd(connitem, "%s", command)
-		if code == 0 {
-			provider.ConnPool.CloseConn(connitem, nil)
+		if !releaseConn(provider, connitem, code) {
 			continue
 		}
-		provider.ConnPool.ParkConn(0, connitem, "proxy")
 		if code == 223 {
 			parts := strings.Fields(msg) // 223 n <message-id>
 			if len(parts) < 2 {
