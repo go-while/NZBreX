@@ -10,7 +10,20 @@ import (
 	"time"
 
 	"github.com/go-while/nntp-testkit/fakeserver"
+	"github.com/go-while/nntp-testkit/yenc"
 )
+
+// e2eSameName returns two different files, posted under the same name.
+func e2eSameName() []e2eFile {
+	files := []e2eFile{
+		e2eMakeFile("x.bin", yenc.Random, 250_000, 100_000, 1, yenc.Options{}),
+		e2eMakeFile("x.bin", yenc.Random, 250_000, 100_000, 2, yenc.Options{}),
+	}
+	for i := range files[1].ids {
+		files[1].ids[i] = "other-" + files[1].ids[i]
+	}
+	return files
+}
 
 // A run stopped before all parts are there leaves no file with the final name, which
 // would keep the next run from writing the complete one.
@@ -47,4 +60,14 @@ func TestE2EStoppedRunDoesNotMerge(t *gotesting.T) {
 	}
 	srv := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, nil), StoreOpts: reader})
 	e2eCheckMerged(t, dir, files, e2eRun(t, dir, []e2eProvider{e2eProv("a", srv, false)}, files, merge...))
+}
+
+// Two files with the same name in one NZB become two files.
+func TestE2EMergeSameName(t *gotesting.T) {
+	files := e2eSameName()
+	srv := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, nil), StoreOpts: fakeserver.StoreOptions{ReaderOnly: true}})
+	dir := t.TempDir()
+	out := e2eRun(t, dir, []e2eProvider{e2eProv("a", srv, false)}, files, "-dlall", "-crc32", "-yencout", "-yencmerge")
+	files[1].name = "2-x.bin"
+	e2eCheckMerged(t, dir, files, out)
 }

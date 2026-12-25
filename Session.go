@@ -235,7 +235,8 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 			// make() panic or allocate gigabytes
 			segmentList := make([]*segmentChanItem, 0, nzbfile.Segments)
 			// loop through all file tags within the NZB file
-			for _, file := range nzbfile.Files {
+			yencNames := make(map[string]bool, len(nzbfile.Files))
+			for i, file := range nzbfile.Files {
 				if cfg.opt.Debug {
 					fmt.Printf(">> nzbfile file='%#v'\n\n", file)
 				}
@@ -253,6 +254,11 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 					}
 					dlog(always, "NewsGroups: %v", s.nzbGroups)
 				}
+				// files with the same name would share their yEnc parts and the merged file
+				for yencNames[yencBaseName(&file)] {
+					file.Filename = fmt.Sprintf("%d-%s", i+1, yencBaseName(&file))
+				}
+				yencNames[yencBaseName(&file)] = true
 				// filling s.segmentList
 				for _, segment := range file.Segments {
 					dlog(cfg.opt.BUG, "append nzb to segmentList: Id='%s' file='%s'", segment.ID, file.Filename)

@@ -4,17 +4,25 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
 	"github.com/go-while/NZBreX/yenc" // fork of chrisfarms with little mods
+	"github.com/javi11/nzbparser"
 )
 
 type yenc_item struct {
 	item  *segmentChanItem
 	yPart *yenc.Part
 	//	s *SESSION
+}
+
+// yencBaseName returns the name for the merged file, and for its part files before their number.
+func yencBaseName(file *nzbparser.NzbFile) string {
+	if base, ok := safeFileName(file.Filename); ok {
+		return base
+	}
+	return SHA256str(file.Subject) // no usable name in the subject
 }
 
 func (s *SESSION) YencMerge(result *string) {
@@ -24,20 +32,23 @@ func (s *SESSION) YencMerge(result *string) {
 	var waitMerge sync.WaitGroup
 	mergeStart := time.Now().Unix()
 	dlog(always, "Experimental YencWrite: try merging files....")
-	filenames := []string{}
-	for _, item := range s.segmentList {
-		if !slices.Contains(filenames, item.file.Filename) {
-			filenames = append(filenames, item.file.Filename)
+	files := [][]*segmentChanItem{} // the items of each file in the NZB: they are next to each other
+	for i, item := range s.segmentList {
+		if i == 0 || item.file != s.segmentList[i-1].file {
+			files = append(files, nil)
 		}
+		files[len(files)-1] = append(files[len(files)-1], item)
 	}
 
-	for _, fn := range filenames {
+	for _, items := range files {
 		// launch merging in parallel
 		waitMerge.Add(1)
 		getCoreLimiter()
-		go func(filename string, waitMerge *sync.WaitGroup) {
+		go func(items []*segmentChanItem, waitMerge *sync.WaitGroup) {
 			defer returnCoreLimiter()
 			defer waitMerge.Done()
+			file := items[0].file
+			filename := file.Filename
 			// the filename comes from the article subject: only its last element
 			// may name the target ("../../x" wrote outside the cache dir)
 			safe, ok := safeFileName(filename)
@@ -50,30 +61,6 @@ func (s *SESSION) YencMerge(result *string) {
 				dlog(always, "ERROR YencMerge: exists target='%s'", target)
 				return
 			}
-			var items []*segmentChanItem
-			// capture all items for our filename
-		loopItems:
-			for _, item := range s.segmentList {
-				if item.file.Filename != filename {
-					continue loopItems
-				}
-
-				/* checking flagisYenc allows merging only ...
-				 * ... if parts have been downloaded this round
-				 */
-
-				/*
-					if !item.flagisYenc {
-						continue loopItems
-					}
-				*/
-
-				items = append(items, item)
-			} // end for s.segmentList
-			if len(items) == 0 {
-				dlog(always, "ERROR YencMerge: no items found to merge? fn='%s'", filename)
-				return
-			}
 			dlog(always, "YencMerge: try merge fn='%s'", filename)
 			var parts []string // the part files in order
 			missing, firstMissing := 0, 0
@@ -84,8 +71,11 @@ func (s *SESSION) YencMerge(result *string) {
 				missing += count
 			}
 			last := 0 // highest part number so far: the items are sorted by it
-			for _, item := range items {
+			for i, item := range items {
 				number := item.segment.Number
+				if i > 0 && number == items[i-1].segment.Number {
+					continue // posted twice: both articles have the same part file
+				}
 				if number-1 > last {
 					miss(last+1, number-1-last) // the NZB does not list them
 				}
@@ -97,7 +87,6 @@ func (s *SESSION) YencMerge(result *string) {
 					miss(number, 1)
 				}
 			}
-			file := items[0].file
 			for _, segment := range file.Segments {
 				if segment.Number > last { // listed with an invalid message-id: it has no item
 					miss(last+1, segment.Number-last)
@@ -174,8 +163,8 @@ func (s *SESSION) YencMerge(result *string) {
 				}
 			}
 			dlog(always, "YencMerge: OK fn='%s'", filename)
-		}(fn, &waitMerge) // end go func
-	} // end for filename
+		}(items, &waitMerge) // end go func
+	} // end for files
 
 	waitMerge.Wait()
 	mergeTook := time.Now().Unix() - mergeStart

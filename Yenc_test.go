@@ -100,3 +100,19 @@ func TestYencMergeUnlistedPart(t *gotesting.T) {
 		t.Errorf("numbered from 0: got %q, want x.bin", got)
 	}
 }
+
+// Two articles for the same part share the part file: it is merged once, and written through one .tmp each.
+func TestYencMergeRepeatedPart(t *gotesting.T) {
+	got := yencMergeDir(t, "x.bin", []int{1, 1, 2}, map[string]string{"x.bin.1": "aa", "x.bin.2": "bb"}, nil)
+	if got["x.bin"] != "aabb" {
+		t.Errorf("got %q, want x.bin with each part once", got)
+	}
+	item := &segmentChanItem{s: &SESSION{D: "1"}, file: &nzbparser.NzbFile{Filename: "x.bin"}, segment: &nzbparser.NzbSegment{Number: 1}, nzbhashname: new(string)}
+	c := &Cache{}
+	item.hashedId = SHA256str("<a>")
+	_, _, _, _, tmpA := c.GetYenc(item)
+	item.hashedId = SHA256str("<b>")
+	if _, _, _, _, tmpB := c.GetYenc(item); tmpA == tmpB {
+		t.Errorf("both articles are written through %q", tmpA)
+	}
+}
