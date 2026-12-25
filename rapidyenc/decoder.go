@@ -331,7 +331,10 @@ loop:
 		case FormatUU:
 			d.processYenc(line) // Process UU headers (begin/end)
 			if d.body && !bytes.HasPrefix(line, []byte("begin ")) && !bytes.HasPrefix(line, []byte("end")) {
-				// Decode UU data line
+				// Decode UU data line; a 14-byte line starts with '.', which NNTP doubles
+				if bytes.HasPrefix(line, []byte("..")) {
+					line = line[1:]
+				}
 				decoded, err := UUdecode(line)
 				if err != nil {
 					return nDst, nSrc, fmt.Errorf("[rapidyenc] UUdecode error: %w", err)

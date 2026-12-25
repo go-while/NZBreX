@@ -366,6 +366,18 @@ func TestUUdecodeOK(t *testing.T) {
 	}
 }
 
+// A 14-byte line has the length character '.', which NNTP sends as "..".
+func TestUUdecodeDotStuffed(t *testing.T) {
+	for _, last := range []string{"fourteen bytes", "8 then 13 more"} { // the '8' encodes to another '.'
+		want := strings.Repeat("x", 45) + last
+		uu := bytes.ReplaceAll(UUEncode([]byte(want), "file.txt", 0644), []byte("\r\n."), []byte("\r\n.."))
+		require.Contains(t, string(uu), "\r\n..")
+		got, _, err := decodeArticle(append(uu, ".\r\n"...))
+		require.NoError(t, err)
+		require.Equal(t, want, string(got))
+	}
+}
+
 // TestUUdecodeMissingBegin tests that decoding a UUencoded message without a "begin" line returns a data corruption error.
 // This simulates a case where the "begin" line is missing, which is required to properly start the UUencoded message.
 // It checks that the decoder correctly identifies this as a data corruption issue.
