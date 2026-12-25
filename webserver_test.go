@@ -272,3 +272,20 @@ func TestWebRequestBodyDeadline(t *gotesting.T) {
 		webSrv.Close()
 	}
 }
+
+// With -web and -nzbdir the report of a job also counted the bytes of the jobs before it.
+func TestResultsCountOnlyTheSession(t *gotesting.T) {
+	testCfg()
+	oldG := GCounter
+	GCounter = NewCounter(10)
+	t.Cleanup(func() { GCounter = oldG })
+	s := &SESSION{counter: NewCounter(10), segmentCheckStartTime: time.Now().Add(-time.Second)}
+	GCounter.Add("TOTAL_RXbytes", 100<<20)
+	GCounter.Add("TOTAL_TXbytes", 200<<20)
+	s.counter.Add("TOTAL_RXbytes", 1<<20)
+	s.counter.Add("TOTAL_TXbytes", 2<<20)
+	_, info := s.Results(time.Now())
+	if !strings.Contains(info, "(Total: 1.00 MiB)") || !strings.Contains(info, "(Total: 2.00 MiB)") {
+		t.Errorf("report: %q, want the session's 1.00 and 2.00 MiB", info)
+	}
+}
