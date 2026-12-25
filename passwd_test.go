@@ -1,0 +1,42 @@
+package main
+
+import (
+	"path/filepath"
+	gotesting "testing"
+	"time"
+)
+
+// Adding a name that was already in the file made the parser drop the name:
+// neither the old nor the new password worked.
+func TestAddingExistingUserReplacesPassword(t *gotesting.T) {
+	file := filepath.Join(t.TempDir(), "webpasswd")
+	writeWebUser(t, file, "webadmin0001", "secretpass01", 0)
+	writeWebUser(t, file+".new.1.1", "webadmin0001", "secretpass02", 0)
+	a, err := newWebAuth(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.check("webadmin0001", "secretpass02") || a.check("webadmin0001", "secretpass01") {
+		t.Error("the new password must work and the old one must not")
+	}
+	// on a running server, and more than once
+	writeWebUser(t, file+".new.2.1", "webadmin0001", "secretpass03", 0)
+	writeWebUser(t, file+".new.3.1", "webadmin0001", "secretpass04", 0)
+	if !a.check("webadmin0001", "secretpass04") || a.check("webadmin0001", "secretpass02") || a.check("webadmin0001", "secretpass03") {
+		t.Error("the last password must work and the ones before must not")
+	}
+}
+
+// A replaced line must not come back when the line that replaced it expires.
+func TestExpiredUserLineReplacesEarlierOne(t *gotesting.T) {
+	file := filepath.Join(t.TempDir(), "proxypasswd")
+	writeWebUser(t, file, "proxyuser001", "secretpass01", time.Now().Add(time.Hour).Unix())
+	writeWebUser(t, file, "proxyuser001", "secretpass02", time.Now().Add(-time.Hour).Unix())
+	users, err := parsePasswdFile(file, passwdOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(users) != 0 {
+		t.Error("the replaced line came back after the newer one expired")
+	}
+}

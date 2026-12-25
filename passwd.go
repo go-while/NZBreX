@@ -42,8 +42,10 @@ var dummyHash = sync.OnceValue(func() []byte {
 	return h
 })
 
-// parsePasswdFile reads filename into a new map. Malformed, short, duplicate and
-// expired entries are skipped with a log line. It never touches a live map.
+// parsePasswdFile reads filename into a new map. Malformed, short and expired
+// entries are skipped with a log line. A name listed again replaces the earlier
+// line: -webadduser and -proxyadduser only append, so that is how a password
+// changes. It never touches a live map.
 func parsePasswdFile(filename string, opts passwdOpts) (map[string]*UserData, error) {
 	file, err := os.Open(filename)
 	if err != nil {
@@ -52,7 +54,6 @@ func parsePasswdFile(filename string, opts passwdOpts) (map[string]*UserData, er
 	defer file.Close()
 
 	users := make(map[string]*UserData)
-	dupes := make(map[string]bool)
 	now := time.Now().Unix()
 	scanner := bufio.NewScanner(file)
 	lineNumber := 0
@@ -81,6 +82,7 @@ func parsePasswdFile(filename string, opts passwdOpts) (map[string]*UserData, er
 		}
 		if !(expireAt == 0 && opts.neverExpires) && expireAt < now {
 			log.Printf("Skipping line %d in passwd file '%s' for user '%s': expired (ExpireAt: %d, now: %d)", lineNumber, filename, username, expireAt, now)
+			delete(users, username) // a line this one replaced must not come back
 			continue
 		}
 		if len(username) < minUsernameLen {
@@ -92,15 +94,8 @@ func parsePasswdFile(filename string, opts passwdOpts) (map[string]*UserData, er
 			log.Printf("Skipping user '%s' on line %d in passwd file '%s': empty or short password hash", username, lineNumber, filename)
 			continue
 		}
-		if dupes[username] {
-			continue
-		}
 		if _, exists := users[username]; exists {
-			// a name listed twice is ambiguous: drop it entirely
-			delete(users, username)
-			dupes[username] = true
-			log.Printf("WARNING: Skipping duplicate user '%s' on line %d in passwd file '%s'.", username, lineNumber, filename)
-			continue
+			log.Printf("User '%s' on line %d in passwd file '%s' replaces an earlier line.", username, lineNumber, filename)
 		}
 		users[username] = &UserData{
 			Username: username,

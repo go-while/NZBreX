@@ -246,7 +246,7 @@ From other machines a login is required. Create a user once, then start with the
 - `-web` [true|false] start the web server (default: false)
 - `-webaddr` listen address (default: `127.0.0.1:11911`; `:11911` listens on all addresses)
 - `-webpasswd` passwd file with the web users. Without it the server only starts on a loopback address.
-- `-webadduser` `'username|password'` (both at least 10 characters) or `'auto|auto'`: add a user to `-webpasswd` and exit. A running server picks up new users without a restart.
+- `-webadduser` `'username|password'` (both at least 10 characters) or `'auto|auto'`: add a user to `-webpasswd` and exit. Adding an existing name replaces its password. A running server picks up new users without a restart.
 - `-webssl` [true|false] serve HTTPS (TLS 1.2+) with `-webssl-crt` and `-webssl-key` (default: `fullchain.pem`, `privkey.pem`)
 - `-webhosts` host names the server answers to, comma separated, e.g. `nzbrex.example.org` when it runs behind a reverse proxy. `localhost`, `127.0.0.1`, `::1` and the `-webaddr` host are always allowed.
 
@@ -278,7 +278,7 @@ Start:
 - `-proxytls` port for NNTP over TLS (TLS 1.2+), e.g. `1563` (default: 0 = off). Both can run at once.
 - `-tlscrt` / `-tlskey` certificate and key for `-proxytls` (default: `fullchain.pem`, `privkey.pem`)
 - `-proxypasswdfile` file with the proxy users (default: `.proxypasswd`). It is re-read about once a minute, so new users work without a restart.
-- `-proxyadduser` `'username|password|maxconns|expires|nopost'`: add a user and exit. Username and password need at least 10 characters. `maxconns` limits the user's connections, and 0 means no limit. `expires` is a duration (`30d`, `12h`, `45m`) or a Unix time; proxy users always expire. `'auto|auto|...'` generates username and password and prints them.
+- `-proxyadduser` `'username|password|maxconns|expires|nopost'`: add a user and exit. Adding an existing name replaces its password and settings. Username and password need at least 10 characters. `maxconns` limits the user's connections, and 0 means no limit. `expires` is a duration (`30d`, `12h`, `45m`) or a Unix time; proxy users always expire. `'auto|auto|...'` generates username and password and prints them.
 
 Clients have 60 s to log in and are disconnected after 5 minutes without a command. Without users nobody can log in. The proxy can't run in the same process as `-web`, `-nzb` or `-nzbdir`.
 
