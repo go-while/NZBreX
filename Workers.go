@@ -556,7 +556,7 @@ func (s *SESSION) GoWorker(wid int, provider *Provider, waitWorker *sync.WaitGro
 				s.wakeDivider()
 				DecreaseUPQueueCnt()
 				if err != nil || code == 0 {
-					errStr := fmt.Sprintf("ERROR in GoReupsRoutine code='%d' err='%v' no retry", code, err)
+					errStr := fmt.Sprintf("ERROR in GoReupsRoutine code='%d' err='%v'", code, err)
 					dlog(!provider.isDown() || cfg.opt.DebugUR, "%s", errStr)
 					// Keep the mem slot: the item was flagged and is either re-pushed (retry, another
 					// group) or retired by the divider (retireNoUploadTarget returns the slot).
@@ -671,8 +671,18 @@ func matchThisDL(item *segmentChanItem) bool {
 	return (!item.flaginDL && !item.flagisDL && !item.flaginUP && !item.flagisUP && !item.flaginDLMEM)
 } // end func matchThisDL
 
-// maxItemFails: after this many errors an upload target is given up for the item.
+// maxItemFails: after this many failed uploads to a provider it is given up for the item.
 const maxItemFails = 3
+
+// countUpFail counts a failed upload to a provider and returns how many there were.
+// Not item.fails: that also counts checks, downloads and other providers. Caller holds item.mux.
+func (item *segmentChanItem) countUpFail(providerId int) int {
+	if item.upFails == nil {
+		item.upFails = make(map[int]int)
+	}
+	item.upFails[providerId]++
+	return item.upFails[providerId]
+}
 
 func (item *segmentChanItem) FlagError(providerId int) {
 	log.Printf("FlagError called for providerId=%d on segment.ID='%s' waiting to lock item mutex", providerId, item.segment.ID)
@@ -681,24 +691,22 @@ func (item *segmentChanItem) FlagError(providerId int) {
 	//item.ignoreDlOn[providerId] = true
 	//item.ignoreUlOn[providerId] = true
 	//item.errorOn[providerId] = true
-	wasUP := item.flaginUP
 	if item.flaginUP {
-		if item.fails < maxItemFails-1 {
+		if n := item.countUpFail(providerId); n < maxItemFails {
 			// retry this provider in 5s (was .Second(), the 0-59 seconds field, and retryOn was never set: no delay)
 			item.retryIn = time.Now().Add(5 * time.Second).Unix()
 			item.retryOn[providerId] = true
+		} else {
+			// stop re-pushing it there: matchThisUP/pushUP don't look at upFails.
+			// With no other target the divider retires it (notarget).
+			item.errorOn[providerId] = true
+			dlog(always, "WARN upload of '%s' failed %d times, giving up on providerId=%d", item.segment.ID, n, providerId)
 		}
 		item.flaginUP = false
 	}
 
 	item.flaginDL = false
 	item.fails++
-	if wasUP && item.fails >= maxItemFails {
-		// stop re-pushing it there: matchThisUP/pushUP don't look at fails.
-		// With no other target the divider retires it (notarget).
-		item.errorOn[providerId] = true
-		dlog(always, "WARN upload of '%s' failed %d times, giving up on providerId=%d", item.segment.ID, item.fails, providerId)
-	}
 	delete(item.availableOn, providerId)
 	dlog(always, "Flagged item error, will not retry '%s' on providerId=%d", item.segment.ID, providerId)
 }

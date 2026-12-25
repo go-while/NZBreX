@@ -278,6 +278,7 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 						make(map[int]bool, len(s.providerList)),
 						make(map[int]bool, len(s.providerList)),
 						make(map[int]bool, len(s.providerList)),
+						nil,                                // upFails: made with the first failure
 						[]string{}, []string{}, []string{}, // []string fields
 						false, false, false, false, false, false, false, false, false, false, // bool fields
 						0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0} // int fields

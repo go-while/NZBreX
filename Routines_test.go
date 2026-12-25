@@ -111,6 +111,25 @@ func TestReupIHAVE436(t *gotesting.T) {
 	}
 }
 
+// Failures elsewhere do not use up a provider's tries: b used to be given up at its
+// first broken connection, or its first 436, after a had failed three times.
+func TestUploadFailsPerProvider(t *gotesting.T) {
+	s, item := testReupItem("a", "b", "c")
+	for range maxItemFails {
+		item.flaginUP = true
+		item.FlagError(0)
+	}
+	item.flaginUP = true
+	item.FlagError(1)
+	s.providerList[2].PreferIHAVE = true
+	if _, err := testReup(s, 2, item, "436 Try again later", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !item.errorOn[0] || item.errorOn[1] || !item.retryOn[1] || item.errorOn[2] || !item.retryOn[2] {
+		t.Errorf("errorOn=%v retryOn=%v, want a given up, b and c retried", item.errorOn, item.retryOn)
+	}
+}
+
 // Replies that do not judge the article: it is kept and retried on a new connection,
 // not marked as unwanted.
 func TestReupReplyNotAboutArticle(t *gotesting.T) {

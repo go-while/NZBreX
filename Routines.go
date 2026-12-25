@@ -532,12 +532,13 @@ func (s *SESSION) GoReupsRoutine(wid int, provider *Provider, item *segmentChanI
 		freemem = false // the retry needs the article
 		item.mux.Lock()
 		item.fails++
+		upFails := item.countUpFail(provider.id)
 		item.retryIn = time.Now().Unix() + 15
 		for pid, prov := range s.providerList {
 			if prov.Group != provider.Group {
 				continue
 			}
-			if item.fails < maxItemFails {
+			if upFails < maxItemFails {
 				item.retryOn[pid] = true
 			} else {
 				item.errorOn[pid] = true // give up there: a server may answer 436 for ever
