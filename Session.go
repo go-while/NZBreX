@@ -96,8 +96,9 @@ type SESSION struct {
 	// unfinished says why GoWorkDivider quit with work left: "stopped" (stop() was called), or it
 	// gave up: "noworkers", "checkersGone", "noProgress", "forceQuit". "providerDown": it settled
 	// every article, but without some provider group, whose accounts all went down. "errors": the
-	// tries for some articles all failed (see gaveUp). Empty: every article is settled, which
-	// includes those that no provider has or takes.
+	// tries for some articles all failed (see gaveUp). "notCached": with -dlall or -dlmissing, some
+	// could not be written to the cache. Empty: every article is settled, which includes those that
+	// no provider has or takes.
 	// Written by the divider only, read after waitDividerDone.Wait().
 	unfinished string
 } // end type SESSION struct
@@ -441,6 +442,9 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 	}
 	if s.unfinished == "errors" {
 		return fmt.Errorf("error LaunchSession: gave up (errors): connection or server errors ended the work on some articles, the log lists them")
+	}
+	if s.unfinished == "notCached" {
+		return fmt.Errorf("error LaunchSession: gave up (notCached): some articles could not be written to the cache")
 	}
 	if s.unfinished != "" && s.unfinished != "stopped" {
 		return fmt.Errorf("error LaunchSession: gave up (%s): %d of %d articles were checked on every provider",
