@@ -289,6 +289,11 @@ func upstreamBlock(provider *Provider, connitem *ConnItem, okCode int, format st
 	}
 	if code != okCode {
 		connitem.srvtp.EndResponse(id)
+		if code < 400 {
+			// a block may follow that nobody reads ("202 Extensions supported:"): the conn is not usable
+			provider.ConnPool.CloseConn(connitem, nil)
+			return 503, "Unexpected reply from the provider", nil
+		}
 		provider.ConnPool.ParkConn(0, connitem, "proxy")
 		return code, msg, nil
 	}

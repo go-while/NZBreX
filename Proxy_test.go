@@ -246,3 +246,23 @@ func TestProxyRelaysBlocksUnchanged(t *gotesting.T) {
 		}
 	}
 }
+
+// A list under another success code was left unread and the connection parked:
+// the next command got a line of that list as its answer.
+func TestProxyUnexpectedSuccessCodeClosesConn(t *gotesting.T) {
+	cmd := proxySession(t, proxyUpstream(t, "a", map[string]string{
+		"LIST EXTENSIONS": "202 Extensions supported:\nHDR\nOVER\n.",
+		"LIST MOTD":       "503 not here",
+		"STAT <a@b>":      "223 0 <a@b>",
+	}))
+	for _, step := range []struct{ line, want string }{
+		{"LIST EXTENSIONS", "503"},
+		{"STAT <a@b>", "223"},
+		{"LIST MOTD", "503 not here"},
+		{"STAT <a@b>", "223"},
+	} {
+		if got := cmd(step.line); !strings.HasPrefix(got, step.want) {
+			t.Errorf("%s: got %q, want %s", step.line, got, step.want)
+		}
+	}
+}
