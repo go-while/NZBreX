@@ -148,7 +148,12 @@ func TestSharedConnGetReplacesIdleConn(t *gotesting.T) {
 	cli, srv := net.Pipe()
 	defer srv.Close()
 	old := &ConnItem{c: c, conn: cli, srvtp: textproto.NewConn(cli)}
-	sharedCC := make(chan *ConnItem, 1)
+	c.ParkConn(1, old, "test")
+	sharedCC, err := GetNewSharedConnChannel(1, c.provider)
+	if err != nil || old.parktime.IsZero() {
+		t.Fatalf("a worker's first conn: err=%v, returned at %v", err, old.parktime)
+	}
+	<-sharedCC
 	for _, idle := range []time.Duration{0, DefaultConnExpire + time.Second} {
 		SharedConnReturn(sharedCC, old, c.provider)
 		old.parktime = old.parktime.Add(-idle)

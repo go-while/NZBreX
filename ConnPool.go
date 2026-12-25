@@ -853,7 +853,7 @@ func GetNewSharedConnChannel(wid int, provider *Provider) (sharedCC chan *ConnIt
 		return nil, err
 	}
 	sharedCC = make(chan *ConnItem, 1) // shares 1 connection between goroutines
-	sharedCC <- connitem
+	SharedConnReturn(sharedCC, connitem, provider)
 	return sharedCC, nil
 }
 
