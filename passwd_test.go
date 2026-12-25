@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	gotesting "testing"
 	"time"
@@ -38,5 +39,27 @@ func TestExpiredUserLineReplacesEarlierOne(t *gotesting.T) {
 	}
 	if len(users) != 0 {
 		t.Error("the replaced line came back after the newer one expired")
+	}
+}
+
+// The new line was glued to a last line without a line feed: the user was lost.
+func TestMergeIntoFileWithoutFinalNewline(t *gotesting.T) {
+	file := filepath.Join(t.TempDir(), "webpasswd")
+	writeWebUser(t, file, "webadmin0001", "secretpass01", 0)
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, b[:len(b)-1], 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeWebUser(t, file+".new.1", "webadmin0002", "secretpass02", 0)
+	mergeNewPasswdFiles(file)
+	users, err := parsePasswdFile(file, passwdOpts{neverExpires: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if users["webadmin0001"] == nil || users["webadmin0002"] == nil || len(users) != 2 {
+		t.Errorf("users after the merge: %v, want both", users)
 	}
 }

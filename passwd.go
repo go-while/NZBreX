@@ -155,7 +155,8 @@ func mergeNewPasswdFiles(filename string) {
 				log.Printf("Could not open %s for appending: %v", filename, err)
 				return
 			}
-			_, err = io.Copy(mainf, f)
+			// the last line of an edited file may lack its line feed; empty lines are skipped
+			_, err = io.Copy(mainf, io.MultiReader(strings.NewReader("\n"), f))
 			// a failed close can lose the appended users: keep the .new file then
 			if err = errors.Join(err, mainf.Close()); err != nil {
 				log.Printf("Failed to import %s into %s: %v", newfile, filename, err)
