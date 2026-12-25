@@ -131,6 +131,9 @@ type ConnPool struct {
 	// dialSem limits the connections being set up at once (dial, TLS, auth) to
 	// connDialParallel, so a provider doesn't get MaxConns handshakes in one burst.
 	dialSem chan struct{}
+	// dialErr and dialErrAt: GetConn's last give-up in proxy mode (see proxyDialPause)
+	dialErr   error
+	dialErrAt time.Time
 }
 
 // connDialParallel is how many connections to one provider are set up at once.
@@ -139,6 +142,10 @@ type ConnPool struct {
 // start (10 s at MaxConns 20, a minute at 50), paid again by every NZB of a
 // -nzbdir or web queue run.
 const connDialParallel = 8
+
+// proxyDialPause is how long the proxy does not dial a provider again after GetConn
+// gave up on it: every request paid the retries before it asked the next provider.
+const proxyDialPause = 30 * time.Second
 
 // errSessionStopped is returned by waits that gave up because the session stopped.
 var errSessionStopped = errors.New("session stopped")
@@ -445,9 +452,10 @@ func (c *ConnPool) NewConn() (connitem *ConnItem, err error) {
 			c.mux.Unlock() // mutex c460
 			return nil, fmt.Errorf("error in ConnPool NewConn: connect failed '%s' err='%w'", c.provider.Name, err)
 		}
-		c.mux.RLock() // mutex c461
+		c.mux.Lock()              // mutex c461
+		c.dialErrAt = time.Time{} // the provider is back
 		dlog(cfg.opt.DebugConnPool, "ConnPool NewConn: got new connid=%d '%s' openConns after=%d/%d before=%d connectTook=(%d ms) err='%v", connitem.connid, c.provider.Name, c.openConns, c.provider.MaxConns, openConnsBefore, time.Since(start).Milliseconds(), err)
-		c.mux.RUnlock() // mutex c461
+		c.mux.Unlock() // mutex c461
 		// we have a new connection!
 		GCounter.Incr("TOTAL_NewConns")
 		go c.provider.IncrementOpenConns()
@@ -566,7 +574,11 @@ getConnFromPool:
 				return connitem, nil
 			}
 			dlog(cfg.opt.DebugConnPool, "ConnPool GetConn: try to open a new connection '%s' openConns=%d provider.MaxConns=%d", c.provider.Name, c.openConns, c.provider.MaxConns)
+			dialErr, paused := c.dialErr, time.Since(c.dialErrAt) < proxyDialPause
 			c.mux.RUnlock() // mutex c458
+			if paused {
+				return nil, fmt.Errorf("error in ConnPool GetConn '%s': not dialled again yet: %w", c.provider.Name, dialErr)
+			}
 
 			select {
 			case <-c.sessStop:
@@ -584,10 +596,16 @@ getConnFromPool:
 					// we have retried too often
 					dlog(cfg.opt.DebugConnPool, "ERROR in ConnPool GetConn: retried %d times to get a new conn '%s' giving up! aerr='%v'", retried, c.provider.Name, aerr)
 					err = aerr
-					if errors.Is(aerr, errDial) && c.s != nil && !c.s.proxy && !c.provider.hasOpenConns() {
-						// the proxy's pools live as long as the process: never mark them down.
-						// Nor a provider whose other conns still work: it may only refuse more of them.
-						c.provider.markDown(aerr)
+					if errors.Is(aerr, errDial) && c.s != nil && !c.provider.hasOpenConns() {
+						// not when other conns still work: the provider may only refuse more of them
+						if c.s.proxy {
+							// the proxy's pools live as long as the process: never mark them down
+							c.mux.Lock()
+							c.dialErr, c.dialErrAt = aerr, time.Now()
+							c.mux.Unlock()
+						} else {
+							c.provider.markDown(aerr)
+						}
 					}
 					break getConnFromPool // break out of the for loop
 				}

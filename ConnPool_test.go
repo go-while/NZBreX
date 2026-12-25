@@ -411,3 +411,43 @@ func TestGetConnGiveUpMarksDown(t *gotesting.T) {
 		})
 	}
 }
+
+// The proxy paid GetConn's dial retries again for every request while a provider
+// was unreachable. It now pauses dialing, but still uses parked conns and dials
+// again once a dial worked.
+func TestProxyPausesDialingAfterGiveUp(t *gotesting.T) {
+	c := testPool(t, closedAddr(t))
+	c.s = &SESSION{proxy: true}
+	c.provider.MaxConnErrors = 1
+	if _, err := c.GetConn(); err == nil {
+		t.Fatal("GetConn from a closed port: want an error")
+	}
+	start := time.Now()
+	_, err := c.GetConn()
+	if took := time.Since(start); err == nil || took > time.Second {
+		t.Fatalf("second GetConn: took %v, err=%v; want an error at once", took, err)
+	}
+	if c.provider.isDown() {
+		t.Error("a proxy provider was marked down")
+	}
+
+	parked := pipeItem(t, c)
+	c.openConns = 1
+	c.ParkConn(0, parked, "test")
+	if got, err := c.GetConn(); err != nil || got != parked {
+		t.Fatalf("a parked conn during the pause: got it=%v err=%v", got == parked, err)
+	}
+	c.CloseConn(parked, nil)
+
+	c.rserver = serve(t, "200 ready\r\n")
+	ci, err := c.NewConn() // a dial that was under way
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.CloseConn(ci, nil)
+	c.rserver = serve(t, "200 ready\r\n")
+	if ci, err = c.GetConn(); err != nil {
+		t.Fatalf("GetConn after a dial worked: %v", err)
+	}
+	c.CloseConn(ci, nil)
+}
