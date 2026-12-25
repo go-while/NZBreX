@@ -156,6 +156,7 @@ The Windows executable will be statically linked and only depend on core Windows
 Run with the following arguments:
 
 - You can use single `-` or double `--` for flags.
+- Boolean flags need `=` for a value: `-verbose=false`. `-verbose false` is refused.
 - `-help` prints the latest help with all arguments and info texts.
 
 **Main flags:**
@@ -194,8 +195,8 @@ Run with the following arguments:
 - `-version` print app version
 - `-benchmark` measure how fast this machine decodes yEnc and exit: go-yenc-simd with every CPU kernel it can use, and in the rapidyenc build also the C decoder (`-benchtime` sets the time per value, default 1s)
 - `-yenccpu` limit parallel decoding with -crc32=true (default: 8)
-- `-yencout` [true|false] write yenc parts to cache (needs -cd)
-- `-yencmerge` [true|false] merge yenc parts into target files
+- `-yencout` [true|false] write yenc parts to cache (needs -cd and -crc32)
+- `-yencmerge` [true|false] merge yenc parts into target files (needs -cd and -crc32)
 - `-yencdelparts` [true|false] delete .part.N.yenc files after merge (only with -yencmerge)
 - `-rapidyencbufsize` "set only if you know what you do! (default: 4K) (experimental/testing)"
 - `-doublecheckrapidyenccrc` "[true|false] (experimental/testing)"
@@ -290,7 +291,7 @@ Clients have 60 s to log in and are disconnected after 5 minutes without a comma
 - `NoDownload`: true|false, disables downloads from provider
 - `NoUpload`: true|false, disables upload to provider
 - `Newsreader`: true|false, the account allows group commands (`GROUP`, `LIST`, `OVER`, ...); the NNTP proxy sends those, and articles by number, only to such providers
-- `Group`: string, group providers for deduplication
+- `Group`: string, group providers for deduplication. All enabled providers of a group need the same `NoDownload` and `NoUpload` values.
 - `Name`: string, provider name (for debug/output)
 - `Host`: string, server hostname or IP
 - `Port`: int, server port

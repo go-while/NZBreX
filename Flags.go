@@ -50,8 +50,8 @@ func ParseFlags() {
 	flag.IntVar(&cfg.opt.YencTest, "yenctest", 4, "select mode 1 (bytes) or 2 (lines) or 3 (lines async) or 4 (rapidyenc async) to use in -crc32. mode 1 is oldschool and mode 2 should use less mem than mode 1. new mode 3+4 need testing (default: 4) (experimental/testing)")
 	flag.IntVar(&cfg.opt.YencCpu, "yenccpu", 0, fmt.Sprintf("limits parallel decoding and final merging with -crc32=true. 0 defaults to runtime.NumCPU() here=%d (experimental/testing)", runtime.NumCPU()))
 	flag.IntVar(&cfg.opt.YencAsyncCpu, "yencasync", 64, fmt.Sprintf("limits async parallel decoding with -crc32=true and -yenctest=(3 or 4). 0 defaults to runtime.NumCPU() here=%d (experimental/testing)", runtime.NumCPU()))
-	flag.BoolVar(&cfg.opt.YencWrite, "yencout", false, "[true|false] writes yenc parts to cache (needs -cd=/dir/) (default: false) (experimental/testing) ")
-	flag.BoolVar(&cfg.opt.YencMerge, "yencmerge", false, "[true|false] merge yenc parts into target files (default: false) (experimental/testing)")
+	flag.BoolVar(&cfg.opt.YencWrite, "yencout", false, "[true|false] writes yenc parts to cache (needs -cd=/dir/ and -crc32) (default: false) (experimental/testing) ")
+	flag.BoolVar(&cfg.opt.YencMerge, "yencmerge", false, "[true|false] merge yenc parts into target files (needs -cd=/dir/ and -crc32) (default: false) (experimental/testing)")
 	flag.BoolVar(&cfg.opt.YencDelParts, "yencdelparts", false, "[true|false] delete .part.N.yenc files after merge (deletes parts only with -yencmerge=true) (default: false) (experimental/testing)")
 	flag.BoolVar(&cfg.opt.YencGo, "yencgo", false, "[true|false] with -yenctest=4 in a build with the C decoder (-tags rapidyenc): decode with go-yenc-simd instead. Builds without the tag always use go-yenc-simd")
 	flag.IntVar(&cfg.opt.RapidYencBufSize, "rapidyencbufsize", rapidyenc.DefaultBufSize, "set only if you know what you do! (default: 4K) (experimental/testing)")
@@ -109,7 +109,15 @@ func ParseFlags() {
 	//flag.BoolVar(&cfg.opt.Bar, "bar", false, "show progress bars")  // FIXME TODO
 	//flag.BoolVar(&cfg.opt.Colors, "colors", false, "adds colors to s")  // FIXME TODO
 	//flag.StringVar(&configfile, "configfile", "config.json", "use this config file") // FIXME TODO
+	flag.Usage = func() {
+		fmt.Fprintf(flag.CommandLine.Output(), "Usage of %s (boolean flags need '=' for a value, e.g. -verbose=false):\n", os.Args[0])
+		flag.PrintDefaults()
+	}
 	flag.Parse()
+	if err := leftoverArgsError(flag.Args()); err != nil {
+		dlog(always, "ERROR: %v", err)
+		os.Exit(1)
+	}
 
 	if version {
 		fmt.Printf("%s version: [%s]\n", appName, appVersion)
@@ -154,7 +162,10 @@ func ParseFlags() {
 		if Ausername == "auto" && Apassword == "auto" {
 			dlog(always, "-proxyadduser: auto generated credentials: username='%s' password='%s'", username, password)
 		}
-		maxconns, err1 := strconv.Atoi(parts[2])
+		maxconns, err := parseProxyMaxConns(parts[2])
+		if err != nil {
+			log.Fatalf("-proxyadduser: %v", err)
+		}
 		expiresStr := strings.TrimSpace(parts[3])
 		var expires int64
 		if strings.HasSuffix(expiresStr, "d") {
@@ -176,9 +187,9 @@ func ParseFlags() {
 			}
 			expires = time.Now().Add(time.Duration(minutes) * time.Minute).Unix()
 		} else {
-			expiresInt, err2 := strconv.ParseInt(parts[3], 10, 64)
-			if err1 != nil || err2 != nil {
-				log.Fatalf("-proxyadduser: invalid maxconns or expires: maxconns='%s' expires='%s'", parts[2], parts[3])
+			expiresInt, err := strconv.ParseInt(parts[3], 10, 64)
+			if err != nil {
+				log.Fatalf("-proxyadduser: invalid expires: '%s'", parts[3])
 			}
 			expires = expiresInt
 		}
@@ -320,10 +331,14 @@ func ParseFlags() {
 			dlog(always, "ERROR: -yencgo needs -crc32 -yenctest=4")
 			os.Exit(1)
 		}
-		cfg.opt.YencTest = 0      // reset to 0 if not using YencCRC
-		cfg.opt.YencWrite = false // reset to false if not using YencCRC
-		cfg.opt.YencMerge = false // reset to false if not using YencCRC
+		cfg.opt.YencTest = 0 // reset to 0 if not using YencCRC
 	} // end if YencCRC
+	if err := yencOutputError(cfg.opt); err != nil {
+		dlog(always, "ERROR: %v", err)
+		os.Exit(1)
+	}
+
+	cfg.opt.PrintStats = clampPrintStats(cfg.opt.PrintStats)
 
 	if cfg.opt.MaxArtSize < 1 {
 		cfg.opt.MaxArtSize = 1 // set minimum article size to 1 byte who ever wants this!
@@ -386,6 +401,7 @@ func rapidyencDecoderFilesTest() (errs []error) {
 		f, err := os.Open(filepath.Clean(fname))
 		if err != nil {
 			dlog(always, "Failed to open %s: %v\n", fname, err)
+			errs = append(errs, err) // not tested is not passed
 			continue
 		}
 
@@ -469,6 +485,9 @@ func rapidyencDecoderFilesTest() (errs []error) {
 		} else {
 			meta := decoder.Meta()
 			dlog(always, "OK Decoded %d bytes, CRC32: %#08x, Name: '%s' fname: '%s'\n", decodedData.Len(), meta.Hash, meta.Name, fname)
+			if strings.HasSuffix(fname, "_badcrc.yenc") {
+				errs = append(errs, fmt.Errorf("%s: the bad CRC was not detected", fname))
+			}
 		}
 		rapidyenc.ReleaseDecoder(decoder)
 	} // end for range files
@@ -509,6 +528,22 @@ func addWebUser(spec string) {
 	}
 }
 
+// parseProxyMaxConns reads the maxconns field of -proxyadduser. 0 means no limit,
+// so an unreadable field must not become 0.
+func parseProxyMaxConns(field string) (int, error) {
+	n, err := strconv.Atoi(strings.TrimSpace(field))
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("invalid maxconns %q: want a number, 0 means no limit", field)
+	}
+	return n, nil
+}
+
+// clampPrintStats limits -printstats to one year: its help text suggests a very high
+// number, and Speedmeter's ticker panics when the seconds overflow a time.Duration.
+func clampPrintStats(seconds int64) int64 {
+	return min(seconds, 365*24*60*60)
+}
+
 // setupCoreLimiters fills core_chan and async_core_chan once at startup.
 // LaunchSession used to do this and resize them when the size differed,
 // dropping the tokens other sessions still held (plan 6.2).
@@ -528,6 +563,24 @@ func setupCoreLimiters() {
 		async_core_chan <- struct{}{}
 	}
 	dlog(cfg.opt.Verbose, "core_chan=%d async_core_chan=%d", cfg.opt.YencCpu, cfg.opt.YencAsyncCpu)
+}
+
+// leftoverArgsError rejects arguments that belong to no flag. The flag package stops
+// at the first one: '-verbose false -checkonly' sets verbose and drops -checkonly.
+func leftoverArgsError(args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	return fmt.Errorf("unexpected argument %q: it and everything after it would be ignored. Boolean flags need '=' for a value, e.g. -verbose=false", args[0])
+}
+
+// yencOutputError rejects -yencout and -yencmerge without -crc32: only the crc32 check
+// decodes the articles, so nothing would be written.
+func yencOutputError(opt *CFG) error {
+	if (opt.YencWrite || opt.YencMerge) && !opt.YencCRC {
+		return fmt.Errorf("-yencout and -yencmerge need -crc32")
+	}
+	return nil
 }
 
 // startupModeError rejects mode combinations that don't work (D3). Exactly one
