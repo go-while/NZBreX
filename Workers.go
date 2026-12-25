@@ -545,6 +545,12 @@ func (s *SESSION) GoWorker(wid int, provider *Provider, waitWorker *sync.WaitGro
 				speedInKBytes := (float64(item.size) / 1024) / float64(time.Since(StartReUps).Seconds())
 				dlog(cfg.opt.DebugWorker && cfg.opt.BUG, "ReupsRoutine: finished item (wid=%d) seg.Id='%s' @ '%s' took='%v' speedInKBytes=%.2f", wid, item.segment.ID, provider.Name, time.Since(StartReUps), speedInKBytes)
 
+				item.mux.RLock()
+				kept := len(item.article) > 0 // refused here, but another group or a retry still needs it
+				item.mux.RUnlock()
+				if kept {
+					continue forGoReupsRoutine // the mem slot stays with the article, as on an error above
+				}
 				memlim.MemReturn("UR", item) // memfree GoReupsRoutine on success
 				// back to top
 			} // end select
