@@ -73,5 +73,8 @@ func TestDividerUnfinished(t *gotesting.T) {
 		if s.unfinished != want {
 			t.Errorf("unfinished=%q, want %q", s.unfinished, want)
 		}
+		if !closedWithin(s.segmentChansCheck["a"], 5*time.Second) { // it reads cfg, which later tests change
+			t.Error("the feeder is still running")
+		}
 	}
 }
