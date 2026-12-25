@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -86,7 +87,15 @@ func (s *SESSION) GoBootWorkers(waitDivider *sync.WaitGroup, workerWGconnReady *
 				}
 				// check of capabilities
 				dlog(cfg.opt.Debug, "GoBootWorkers: check capabilities for provider '%s' connitem='%#v'", provider.Name, connitem)
-				if err := checkCapabilities(provider, connitem); err != nil {
+				err = checkCapabilities(provider, connitem)
+				if err != nil {
+					// one broken exchange must not cost the provider its uploads: once more on a new conn
+					dlog(always, "WARN Provider '%s' check capabilities failed, retry: %v", provider.Name, err)
+					if connitem, cerr := provider.ConnPool.GetConn(); cerr == nil {
+						err = checkCapabilities(provider, connitem)
+					}
+				}
+				if err != nil {
 					dlog(always, "WARN Provider '%s' force NoUpload=true err=\"%v\" ", provider.Name, err)
 					provider.NoUpload = true
 				}
@@ -177,6 +186,13 @@ func (g *checkerGroup) exit(n int) {
 	if g.left.Add(-int64(n)) <= 0 {
 		g.goneOnce.Do(func() { close(g.gone) })
 	}
+}
+
+// otherChecker reports whether another account of the provider's group is up and checking.
+func (s *SESSION) otherChecker(provider *Provider) bool {
+	return slices.ContainsFunc(s.providerList, func(p *Provider) bool {
+		return p != provider && p.Group == provider.Group && !p.isDown() && p.checking.Load() > 0
+	})
 }
 
 // checkersExit is checkerGroup.exit for a provider's group. The map is read-only once published.
@@ -316,6 +332,8 @@ func (s *SESSION) GoWorker(wid int, provider *Provider, waitWorker *sync.WaitGro
 		defer waitWorker.Done()
 		defer thisWorkerWG.Done()
 		defer s.checkersExit(provider, 1)
+		provider.checking.Add(1)
+		defer provider.checking.Add(-1)
 		timeOut := time.Now().Add(15 * time.Second)
 		lastGood := time.Now()
 		tick := time.NewTicker(3 * time.Second) // was a goroutine per routine that never stopped
@@ -323,6 +341,11 @@ func (s *SESSION) GoWorker(wid int, provider *Provider, waitWorker *sync.WaitGro
 		toChan := tick.C
 	forGoCheckRoutine:
 		for {
+			if provider.isDown() && s.otherChecker(provider) {
+				// The channel belongs to the whole group: draining it here would fail the
+				// items for the group's other accounts too. Leave them to the one that is up.
+				break forGoCheckRoutine
+			}
 			select {
 			case <-toChan:
 				if time.Now().After(timeOut) {

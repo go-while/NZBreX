@@ -144,8 +144,9 @@ type Provider struct {
 	mux *loggedrwmutex.LoggedSyncRWMutex // debug mutex
 	// down is set when the conn pool gave up dialing (see markDown). Each session has
 	// its own provider copies, so it only lasts for the session. Never set in proxy mode.
-	down atomic.Bool
-	id   int // will be set in loadProviderList
+	down     atomic.Bool
+	checking atomic.Int64 // check routines at work
+	id       int          // will be set in loadProviderList
 	// flags
 	capabilities struct {
 		check  bool // if true, provider supports checking articles
