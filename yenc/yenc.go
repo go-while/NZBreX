@@ -646,6 +646,9 @@ func (d *Decoder) ParseTrailerNew(line string) error {
 				return fmt.Errorf("error in yenc.ParseTrailer: crc32 parse error '%s' err='%v'", kv[1], err)
 			}
 			d.Fullcrc32 = crc
+			if !d.Multipart { // the only part is the whole file
+				d.Part.Crc32 = crc
+			}
 		case "part":
 			// parse part number as int
 			// this is the part number of the part trailer
