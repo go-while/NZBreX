@@ -313,16 +313,21 @@ func TestE2EBadCopyFallsBack(t *gotesting.T) {
 }
 
 // a drops every ARTICLE/BODY halfway; NZBreX gives up on a for them and gets
-// the files from b.
+// the files from b. b answers STAT late, so a is usually the first known source;
+// that b still wins all six articles by map order is next to impossible.
 func TestE2EDroppedConnFallsBack(t *gotesting.T) {
 	files := e2eFiles()
 	faults := fakeserver.Faults{DropInMultiline: map[string]int{"ARTICLE": 50, "BODY": 50}}
 	srvA := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, nil), StoreOpts: fakeserver.StoreOptions{ReaderOnly: true}, Faults: faults})
-	srvB := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, nil), StoreOpts: fakeserver.StoreOptions{ReaderOnly: true}})
+	srvB := fakeserver.New(t, fakeserver.Options{Store: e2eStore(files, nil), StoreOpts: fakeserver.StoreOptions{ReaderOnly: true},
+		Faults: fakeserver.Faults{Delay: map[string]time.Duration{"STAT": 800 * time.Millisecond}}})
 	dir := t.TempDir()
 	out := e2eRun(t, dir, []e2eProvider{e2eProv("a", srvA, false), e2eProv("b", srvB, false)}, files,
 		"-dlall", "-crc32", "-yencout", "-yencmerge")
 	e2eCheckMerged(t, dir, files, out)
+	if srvA.Count("ARTICLE")+srvA.Count("BODY") == 0 {
+		t.Errorf("a was never asked for an article: no connection dropped, nothing tested\n%s", e2eTail([]byte(out)))
+	}
 }
 
 // TLS and AUTHINFO: a provider that needs both.
