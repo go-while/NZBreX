@@ -143,6 +143,7 @@ func TestConnectAccepts201Greeting(t *gotesting.T) {
 // deadline. A server that never answers CAPABILITIES held the lock forever.
 func TestCheckCapabilitiesTimesOutWithoutHoldingLock(t *gotesting.T) {
 	shortHandshake(t)
+	connHandshakeTimeout = 3 * time.Second // well above the lock check's 1 s: it ends the exchange, and with it a held lock
 	c := testPool(t, "")
 	c.openConns = 1
 	a, b := net.Pipe()
@@ -158,7 +159,7 @@ func TestCheckCapabilitiesTimesOutWithoutHoldingLock(t *gotesting.T) {
 	go func() { c.provider.mux.Lock(); c.provider.mux.Unlock(); close(locked) }()
 	select {
 	case <-locked:
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Second):
 		t.Fatal("provider.mux is held while waiting for the server")
 	}
 	select {
