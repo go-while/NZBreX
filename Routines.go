@@ -159,6 +159,23 @@ func (s *SESSION) GoDownsRoutine(wid int, provider *Provider, item *segmentChanI
 	}
 	GCounter.Incr("GoDownsRoutines")
 	defer GCounter.Decr("GoDownsRoutines")
+
+	// check cache before download
+	if cacheON {
+		if cache.ReadCache(item) > 0 {
+			dlog(cfg.opt.DebugDR, "GoDownsRoutine: cache hit seg.Id='%s' @ '%s'#'%s'", item.segment.ID, provider.Name, provider.Group)
+			s.retireAfterDownload(item) // read only for -yencout: no upload returns its mem slot
+			return 920, nil
+		}
+		if s.IsSegmentStupid(item, true) {
+			// no provider has it, it was only queued for the cache, and that copy is damaged or gone
+			item.mux.Lock()
+			item.flaginDL = false
+			item.mux.Unlock()
+			return 430, nil
+		}
+	}
+
 	if provider.isDown() {
 		item.FlagError(provider.id) // clears flaginDL, drops availableOn there
 		item.mux.Lock()
@@ -167,11 +184,6 @@ func (s *SESSION) GoDownsRoutine(wid int, provider *Provider, item *segmentChanI
 		return 0, fmt.Errorf("GoDownsRoutine '%s' is down: %w", provider.Name, errNoConn)
 	}
 
-	// check cache before download
-	if cacheON && cache.ReadCache(item) > 0 {
-		dlog(cfg.opt.DebugDR, "GoDownsRoutine: cache hit seg.Id='%s' @ '%s'#'%s'", item.segment.ID, provider.Name, provider.Group)
-		return 920, nil
-	}
 	start := time.Now() // start time for this routine
 
 	var err error
