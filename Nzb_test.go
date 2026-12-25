@@ -40,7 +40,8 @@ func TestE2EAbsurdSegmentBytes(t *gotesting.T) {
 	e2eCheckMerged(t, dir, files, log)
 }
 
-// An NZB may have maxNzbSize bytes unpacked and not one more, however it is packed.
+// An NZB may have maxNzbSize bytes unpacked and not one more, however it is packed,
+// and at most maxNzbSegments segments.
 func TestLoadNzbFileSizeLimit(t *gotesting.T) {
 	defer func(n int64) { maxNzbSize = n }(maxNzbSize)
 	var gz, zp bytes.Buffer
@@ -64,5 +65,10 @@ func TestLoadNzbFileSizeLimit(t *gotesting.T) {
 		if _, err := loadNzbFile(path); err == nil || !strings.Contains(err.Error(), "too large") {
 			t.Errorf("%s one byte over the limit: err %v, want too large", name, err)
 		}
+	}
+	defer func(n int) { maxNzbSegments = n }(maxNzbSegments)
+	maxNzbSize, maxNzbSegments = int64(len(testNZB)), 1
+	if _, err := loadNzbFile(writeFile(t, "a.nzb", testNZB)); err == nil || !strings.Contains(err.Error(), "2 segments") {
+		t.Errorf("one segment over the limit: err %v, want too large", err)
 	}
 }
