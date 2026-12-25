@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -187,18 +188,11 @@ func (g *checkerGroup) exit(n int) {
 	}
 }
 
-// leave takes one check routine out of the group unless it is the last one: false means
-// it has to stay, so that the group's check channel is still emptied.
-func (g *checkerGroup) leave() bool {
-	for {
-		left := g.left.Load()
-		if left <= 1 {
-			return false
-		}
-		if g.left.CompareAndSwap(left, left-1) {
-			return true
-		}
-	}
+// otherChecker reports whether another account of the provider's group is up and checking.
+func (s *SESSION) otherChecker(provider *Provider) bool {
+	return slices.ContainsFunc(s.providerList, func(p *Provider) bool {
+		return p != provider && p.Group == provider.Group && !p.isDown() && p.checking.Load() > 0
+	})
 }
 
 // checkersExit is checkerGroup.exit for a provider's group. The map is read-only once published.
@@ -337,8 +331,9 @@ func (s *SESSION) GoWorker(wid int, provider *Provider, waitWorker *sync.WaitGro
 		noConn := 0 // items in a row that got no connection
 		defer waitWorker.Done()
 		defer thisWorkerWG.Done()
-		exits := 1 // 0 once this routine has left the group
-		defer func() { s.checkersExit(provider, exits) }()
+		defer s.checkersExit(provider, 1)
+		provider.checking.Add(1)
+		defer provider.checking.Add(-1)
 		timeOut := time.Now().Add(15 * time.Second)
 		lastGood := time.Now()
 		tick := time.NewTicker(3 * time.Second) // was a goroutine per routine that never stopped
@@ -346,10 +341,9 @@ func (s *SESSION) GoWorker(wid int, provider *Provider, waitWorker *sync.WaitGro
 		toChan := tick.C
 	forGoCheckRoutine:
 		for {
-			if provider.isDown() && s.checkers[provider.Group].leave() {
+			if provider.isDown() && s.otherChecker(provider) {
 				// The channel belongs to the whole group: draining it here would fail the
-				// items for the group's other accounts too. Leave them to its other routines.
-				exits = 0
+				// items for the group's other accounts too. Leave them to the one that is up.
 				break forGoCheckRoutine
 			}
 			select {
@@ -381,7 +375,7 @@ func (s *SESSION) GoWorker(wid int, provider *Provider, waitWorker *sync.WaitGro
 					if err != nil && !provider.isDown() { // recorded as error on this group by checkItem
 						dlog(always, "ERROR in GoCheckRoutine err='%v'", err)
 					}
-					if errors.Is(err, errNoConn) && !provider.isDown() { // down: the group's last routine, checkItem fails items at once, keep draining
+					if errors.Is(err, errNoConn) && !provider.isDown() { // down: checkItem fails items at once, keep draining
 						if noConn++; noConn >= maxCheckNoConn {
 							dlog(always, "WARN CheckRoutine (%d@'%s'): no connection for %d items in a row, quitting", wid, provider.Name, noConn)
 							break forGoCheckRoutine

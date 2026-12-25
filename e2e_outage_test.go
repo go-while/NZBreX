@@ -4,11 +4,15 @@ package main
 // start or during the check.
 
 import (
+	"errors"
+	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	gotesting "testing"
 	"time"
 
+	"github.com/go-while/go-loggedrwmutex"
 	"github.com/go-while/nntp-testkit/fakeserver"
 	"github.com/go-while/nntp-testkit/yenc"
 )
@@ -65,6 +69,38 @@ func TestE2EGroupAccountDown(t *gotesting.T) {
 			}
 		})
 	}
+}
+
+// An account that is down and alone in its group keeps taking the articles while its
+// other worker still connects: when that one fails, nobody else would.
+func TestDownCheckerAloneStays(t *gotesting.T) {
+	p := testPool(t, "").provider
+	p.Group, p.Enabled, p.MaxConns = "p", true, 2
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	p.ConnPool.ParkConn(1, &ConnItem{conn: conn}, "test")
+	p.markDown(errors.New("test"))
+	item := testItem("a")
+	item.errorOn, item.ignoreDlOn = map[int]bool{}, map[int]bool{}
+	s := &SESSION{mux: &loggedrwmutex.LoggedSyncRWMutex{Name: "TEST-SESSION"}, stopChan: make(chan struct{}),
+		providerList: []*Provider{p}, segmentList: []*segmentChanItem{item}}
+	s.makeSegmentChans(1)
+	var waitWorker, waitPool sync.WaitGroup
+	waitWorker.Add(3)
+	waitPool.Add(1)
+	go s.GoWorker(1, p, &waitWorker, &waitPool)
+	for i, checked := 0, 0; checked != 1; i++ {
+		if i == 300 {
+			t.Error("the article was never marked as checked")
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+		item.mux.RLock()
+		checked = item.checkedOn
+		item.mux.RUnlock()
+	}
+	s.StopRoutines()
+	waitPool.Wait()
 }
 
 // One "400" to a STAT, after which the server closes the connection, says
