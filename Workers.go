@@ -1085,13 +1085,13 @@ forever:
 			// stop() before the work is done: a web job was stopped. The routines drop
 			// what is queued, the feeders stop, LaunchSession tears down as usual.
 			dlog(always, "GoWorkDivider: session %d stopped, quitting", s.sessId)
-			closeCase = "stopped"
+			closeCase, s.unfinished = "stopped", "stopped"
 			break forever
 		}
 
 		if deadWorkersDeadline <= 0 {
 			dlog(always, "GoWorkDivider: no booted workers for too long, exiting")
-			closeCase = "noworkers"
+			closeCase, s.unfinished = "noworkers", "noworkers"
 			break forever
 		}
 		s.mux.Lock()
@@ -1392,7 +1392,7 @@ forever:
 		} else if time.Since(lastProgressAt) > noProgressTimeout {
 			dlog(always, "WARN [DV] no progress for %v, giving up: checked=%d/%d done=%d isdl=%d isup=%d indl=%d inup=%d dlQ=%d upQ=%d",
 				noProgressTimeout, checked, todo, done, isdl, isup, indl, inup, dlQ, upQ)
-			closeCase = "noProgress"
+			closeCase, s.unfinished = "noProgress", "noProgress"
 			break forever
 		}
 
@@ -1400,7 +1400,7 @@ forever:
 		// Finish what is in flight, then quit instead of waiting for checked == todo forever.
 		if checked != todo && checkersGone && inup == 0 && indl == 0 && inretry == 0 && inyenc == 0 && dlQ == 0 && upQ == 0 && yeQ == 0 {
 			dlog(always, "WARN [DV] all check routines are gone, %d/%d items were not checked on every provider: giving up on them", todo-checked, todo)
-			closeCase = "checkersGone"
+			closeCase, s.unfinished = "checkersGone", "checkersGone"
 			break forever
 		}
 
@@ -1483,7 +1483,8 @@ forever:
 			closeWait++
 			if closeWait >= 15 {
 				dlog(always, "... force quit ...")
-				return
+				closeCase, s.unfinished = "forceQuit", "forceQuit"
+				break forever
 			}
 			closeCase = ""
 		}
@@ -1491,6 +1492,9 @@ forever:
 			dlog(always, " | DV closeCase='%s' closeWait=%d", closeCase, closeWait)
 		}
 	} // end forever
+	if s.unfinished != "" && s.stopped() {
+		s.unfinished = "stopped" // stop() came during the last round: the routines it ended look like a give-up
+	}
 
 	dlog(cfg.opt.DebugWorker, "%s\n   WorkDivider quit: closeCase='%s'", logstring, closeCase)
 

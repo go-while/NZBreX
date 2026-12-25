@@ -91,6 +91,10 @@ type SESSION struct {
 	segcheckdone          bool              // segcheckdone is set to true when the segment check is done
 	proxy                 bool              // flag to signal proxy is used in LaunchSession
 	bootedWorkers         int               // counts how many workers have been booted
+	// unfinished says why GoWorkDivider quit with work left: "stopped" (stop() was called), or it
+	// gave up: "noworkers", "checkersGone", "noProgress", "forceQuit". Empty: the work is complete.
+	// Written by the divider only, read after waitDividerDone.Wait().
+	unfinished string
 } // end type SESSION struct
 
 func (p *PROCESSOR) NewProcessor() error {
@@ -402,6 +406,11 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 	s.writeCsvFile()
 
 	s.clearSession() // goes to remove session if threshold is reached, otherwise park it which keeps some vars loaded
+	// "stopped" is no error here: the callers know when they stopped it
+	if s.unfinished != "" && s.unfinished != "stopped" {
+		return fmt.Errorf("error LaunchSession: gave up (%s): %d of %d articles were checked on every provider",
+			s.unfinished, s.progress.checked.Load(), s.progress.total.Load())
+	}
 	return
 } // end func LaunchSession
 

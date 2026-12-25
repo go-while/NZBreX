@@ -12,7 +12,15 @@ import (
 	"strings"
 	gotesting "testing"
 	"time"
+
+	"github.com/go-while/nntp-testkit/fakeserver"
 )
+
+func init() {
+	if _, ok := os.LookupEnv(e2eArgsEnv); ok { // started as NZBreX, see TestMain
+		nzbDirMinRefresh = time.Second
+	}
+}
 
 // e2eCmd prepares a run of NZBreX in dir, with provs in provider.json there.
 func e2eCmd(t *gotesting.T, dir string, provs []e2eProvider, args ...string) *exec.Cmd {
@@ -62,4 +70,47 @@ func TestE2EFailedStartExitCode(t *gotesting.T) {
 			}
 		})
 	}
+}
+
+// e2eFails runs job.nzb in dir and wants exit code 1, with reason in the output.
+func e2eFails(t *gotesting.T, dir string, provs []e2eProvider, reason string) {
+	t.Helper()
+	cmd := e2eCmd(t, dir, provs, "-nzb", "job.nzb")
+	out, _ := cmd.CombinedOutput()
+	if code := cmd.ProcessState.ExitCode(); code != 1 || !strings.Contains(string(out), reason) {
+		t.Errorf("exit code %d, want 1 and %q\n%s", code, reason, e2eTail(out))
+	}
+}
+
+// One provider that can't be reached at the start: no article is checked
+// everywhere, nothing is refreshed. That was reported as done.
+func TestE2EUnreachableProviderFails(t *gotesting.T) {
+	srv := fakeserver.New(t, fakeserver.Options{Store: e2eStore(e2eFiles(), nil), StoreOpts: fakeserver.StoreOptions{ReaderOnly: true}})
+	provs := []e2eProvider{e2eProv("a", srv, false), e2eProv("b", srv, true)}
+	provs[1].Port, provs[1].MaxConnErrors = 1, 1 // nothing listens there
+
+	t.Run("nzb", func(t *gotesting.T) {
+		dir := t.TempDir()
+		e2eWriteNZB(t, filepath.Join(dir, "job.nzb"), e2eFiles())
+		e2eFails(t, dir, provs, "gave up (checkersGone)")
+	})
+	t.Run("nzbdir", func(t *gotesting.T) {
+		dir := t.TempDir()
+		e2eWriteNZB(t, filepath.Join(dir, "job.nzb"), e2eFiles())
+		cmd := e2eCmd(t, dir, provs, "-nzbdir", dir, "-dirrefresh", "1")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer cmd.Wait()
+		defer cmd.Process.Kill()
+		for end := time.Now().Add(60 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+			if got, _ := filepath.Glob(filepath.Join(dir, "*", "job.nzb")); len(got) > 0 {
+				if filepath.Base(filepath.Dir(got[0])) != nzbDirFailed {
+					t.Errorf("filed as %s, want it in %s/", got[0], nzbDirFailed)
+				}
+				return
+			}
+		}
+		t.Fatal("job.nzb was not filed within 60s")
+	})
 }
