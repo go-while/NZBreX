@@ -684,8 +684,9 @@ readlines:
 		case msgid != item.segment.ID:
 			// another article, or none at all: it would be cached and posted as this one
 			damaged = fmt.Sprintf("its Message-ID is '%s'", msgid)
-		case cfg.opt.YencCRC && !sawYbegin && rxb < item.segment.Bytes/2:
+		case cfg.opt.YencCRC && !sawYbegin && rxb < item.segment.Bytes/2 && connitem.c != cachePool:
 			// no CRC to check; plain text of about the size in the NZB is accepted below
+			// (a cached copy is smaller: the headers of the clean-up list are gone)
 			damaged = fmt.Sprintf("no =ybegin line and only %d of %d bytes", rxb, item.segment.Bytes)
 		}
 		if damaged != "" {
