@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/textproto"
 	"os"
+	"strconv"
 	"strings"
 	gotesting "testing" // Workers.go declares a const named testing
 	"time"
@@ -58,9 +59,9 @@ func TestNegCacheCapPurgeAndGroupKeys(t *gotesting.T) {
 		t.Fatal("miss not cached")
 	}
 	for i := 0; i < negCacheMax+10; i++ {
-		SetArticleNotFoundAtProviderGroup(strings.Repeat("k", i%7)+string(rune(i)), "pg2")
+		SetArticleNotFoundAtProviderGroup(strconv.Itoa(i), "pg2")
 	}
-	if articleNotFound.n > negCacheMax {
+	if articleNotFound.n != negCacheMax {
 		t.Fatalf("cache holds %d entries, cap %d", articleNotFound.n, negCacheMax)
 	}
 	purgeNegCache(time.Now().Add(2 * negCacheTTL))
