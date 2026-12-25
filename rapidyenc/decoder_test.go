@@ -279,6 +279,7 @@ func TestDecodeUnreadableCRC(t *testing.T) {
 		{"multipart, only the file's crc32", multi(" crc32=12345678"), nil},
 		{"single part, bad digit", singlePart("foo", " crc32=9efg1f95"), ErrCrcMismatch},
 		{"single part, no field", singlePart("foo", ""), nil},
+		{"single part, tab behind it", singlePart("foo", " crc32=9ef61f95\t"), nil},
 	} {
 		got, _, err := decodeArticle(tc.art)
 		require.ErrorIs(t, err, tc.want, tc.name)
@@ -305,6 +306,10 @@ func TestDecodePartInName(t *testing.T) {
 		require.Equal(t, "foobar", string(got), tc.name)
 		require.Equal(t, tc.name, meta.Name)
 	}
+	// wrong order again, with a stuffed dot right behind =ypart
+	got, _, err := decodeArticle([]byte("=ybegin line=128 size=1 name=x part=1\r\n=ypart begin=1 end=1\r\n..\r\n=yend size=1 part=1 pcrc32=d56f2b94\r\n.\r\n"))
+	require.NoError(t, err)
+	require.Equal(t, []byte{4}, got)
 }
 
 // TestDecodeSizeMismatch tests decoding data with a size mismatch

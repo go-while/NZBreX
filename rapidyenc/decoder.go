@@ -428,6 +428,7 @@ func (d *Decoder) processYenc(line []byte) {
 		} else if bytes.HasPrefix(line, []byte("=ypart ")) {
 			d.part = true
 			d.body = true
+			d.State = StateCRLF // also when =ybegin had no part= and the decoder stopped here
 			if beginPos, err := extractInt(line, []byte(" begin=")); err == nil {
 				d.m.Begin = beginPos - 1
 			}
@@ -650,7 +651,7 @@ func extractCRC(data, substr []byte) (uint32, error) {
 	}
 
 	data = data[start+len(substr):]
-	end := bytes.IndexAny(data, "\x00\x20\r\n")
+	end := bytes.IndexAny(data, "\x00\x20\t\r\n")
 	if end != -1 {
 		data = data[:end]
 	}
