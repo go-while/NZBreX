@@ -479,7 +479,7 @@ readlines:
 		if len(line) == 0 {
 			emptyLines++ // rxb doesn't grow, the content does
 		}
-		if IsItemCommand(command) && rxb+2*emptyLines > cfg.opt.MaxArtSize {
+		if IsItemCommand(command) && rxb+2*emptyLines > cfg.opt.MaxArtSize && connitem.c != cachePool {
 			// max article size reached, stop reading
 			// this is a DoS protection, so we do not read more than maxartsize
 			err = fmt.Errorf("error readDotLines: maxartsize=%d > rxb=%d seg.Id='%s' what='%s'", cfg.opt.MaxArtSize, rxb, item.segment.ID, command)

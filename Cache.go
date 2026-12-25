@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"fmt"
 	"log"
+	"net"
+	"net/textproto"
 	"os"
 	"path/filepath"
 	"strings"
@@ -186,25 +188,50 @@ func (c *Cache) CacheReader(item *segmentChanItem) (read_bytes int) {
 	}
 	item.mux.Unlock()
 	filename := filepath.Join(c.cachedir, *item.nzbhashname, item.hashedId+".art")
+	var article []string
 	if fileobj, err := os.ReadFile(filename); err != nil {
 		// read from diskcache failed
 		dlog(c.debug, "CacheReader 404 os.ReadFile err='%v'", err)
 	} else {
-		read_bytes = len(fileobj)
 		// TODO: store as wireformat \r\n needs changes as sendDotLines won't work
-		if read_bytes > 0 {
-			// parses the byte object from file to []string
-			item.mux.Lock()
-			item.article = strings.Split(string(fileobj)[:len(fileobj)-1], "\n")
-			item.flagCache = true
-			if item.flaginDL {
-				item.flaginDL = false
-			}
-			item.mux.Unlock()
+		// parses the byte object from file to []string
+		article = strings.Split(strings.TrimSuffix(string(fileobj), LF), LF)
+		if c.checkArticle(item, article) {
+			read_bytes = len(fileobj)
+		} else {
+			article = nil
+			err := os.Remove(filename)
+			dlog(always, "WARN CacheReader: removed the damaged article seg.Id='%s' f='%s' err='%v'", item.segment.ID, filename, err)
 		}
 	} // end os.ReadFile
+	item.mux.Lock()
+	item.article = article // checkArticle left its own copy there
+	item.flagCache = read_bytes > 0
+	if item.flagCache {
+		item.flaginDL = false
+	}
+	item.mux.Unlock()
 	return
 } // end func c.CacheReader
+
+// cachePool stands for the connection when readDotLines reads an article from the cache.
+var cachePool = &ConnPool{provider: &Provider{Name: "cache"}}
+
+// checkArticle passes a cached article through readDotLines: the checks of a downloaded
+// one, and with -yencout its part is written. The caller keeps flaginDL set meanwhile.
+func (c *Cache) checkArticle(item *segmentChanItem, article []string) bool {
+	var wire strings.Builder
+	for _, line := range article {
+		if strings.HasPrefix(line, DOT) {
+			wire.WriteString(DOT)
+		}
+		wire.WriteString(line + CRLF)
+	}
+	wire.WriteString(DOT + CRLF)
+	srvtp := &textproto.Conn{Reader: textproto.Reader{R: bufio.NewReader(strings.NewReader(wire.String()))}}
+	code, _, _, err := readDotLines(&ConnItem{c: cachePool, conn: struct{ net.Conn }{}, srvtp: srvtp}, item, cmdARTICLE)
+	return err == nil && code != 99932
+} // end func c.checkArticle
 
 func (c *Cache) CacheWriter(item *segmentChanItem) (wrote_bytes int) {
 	start := time.Now()
