@@ -413,7 +413,9 @@ func (d *Decoder) processYenc(line []byte) {
 			d.begin = true
 			d.m.Size, _ = extractInt(line, []byte(" size="))
 			d.m.Name, _ = extractString(line, []byte(" name="))
-			if _, err := extractInt(line, []byte(" part=")); err != nil {
+			// name= is the last field and may hold anything, also " part=2 "
+			fields, _, _ := bytes.Cut(line, []byte(" name="))
+			if _, err := extractInt(fields, []byte(" part=")); err != nil {
 				d.body = true
 				d.m.End = d.m.Size
 				dlog(d.debug1, "DEBUG: yEnc single-part, body starts")

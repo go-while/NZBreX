@@ -286,6 +286,27 @@ func TestDecodeUnreadableCRC(t *testing.T) {
 	}
 }
 
+// A " part=<number>" in the file name does not make an article a multipart one.
+func TestDecodePartInName(t *testing.T) {
+	multi := func(header string) []byte {
+		return bytes.Replace(body([]byte("foobar")), []byte("part=1 line=128 size=6 name=foo"), []byte(header), 1)
+	}
+	for _, tc := range []struct {
+		name string
+		art  []byte
+	}{
+		{"show part=2 final.bin", singlePart("show part=2 final.bin", " crc32=9ef61f95")},
+		{"show part=2", singlePart("show part=2", " crc32=9ef61f95")},
+		{"multi part=2 final.bin", multi("part=1 line=128 size=6 name=multi part=2 final.bin")},
+		{"wrong order part=1", multi("line=128 size=6 name=wrong order part=1")}, // =ypart decides
+	} {
+		got, meta, err := decodeArticle(tc.art)
+		require.NoError(t, err, tc.name)
+		require.Equal(t, "foobar", string(got), tc.name)
+		require.Equal(t, tc.name, meta.Name)
+	}
+}
+
 // TestDecodeSizeMismatch tests decoding data with a size mismatch
 func TestDecodeSizeMismatch(t *testing.T) {
 	raw := []byte{1, 2, 3}
