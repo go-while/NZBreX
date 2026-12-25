@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -365,5 +367,26 @@ func TestWebLoginLimitHoldsForParallelGuesses(t *gotesting.T) {
 	}
 	if c := webLoginFrom(h, "192.0.2.20", "webadmin0001", "secretpass01"); c != 200 {
 		t.Errorf("good login from another address after the burst: %d, want 200", c)
+	}
+}
+
+// The user name comes from base64 and may hold any byte but a colon.
+func TestWebFailedLoginLogIsQuoted(t *gotesting.T) {
+	file := filepath.Join(t.TempDir(), "webpasswd")
+	writeWebUser(t, file, "webadmin0001", "secretpass01", 0)
+	a, err := newWebAuth(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := webTestServer(t, a)
+	var out bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&out)
+	t.Cleanup(func() { log.SetOutput(old) })
+	if c := webLoginFrom(h, "192.0.2.10", "nobody0001\nfake line\x1b[2J", "wrongpass001"); c != 401 {
+		t.Fatalf("wrong login: %d, want 401", c)
+	}
+	if got := out.String(); !strings.Contains(got, "nobody0001") || strings.Contains(got, "\nfake line") || strings.Contains(got, "\x1b") {
+		t.Errorf("log of the failed login: %q", got)
 	}
 }

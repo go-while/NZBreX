@@ -192,7 +192,7 @@ func (a *webAuth) login(ip, user, pass string) (ok bool, wait time.Duration) {
 		a.loginOK(ip)
 		return true, 0
 	}
-	log.Printf("Web: failed login for user '%s' from %s", user, ip)
+	log.Printf("Web: failed login for user %s from %s", logQuote(user), ip)
 	if a.loginFailed(ip, time.Now()) {
 		log.Printf("Web: %s blocked for %v after %d failed logins", ip, webLoginBlock, webLoginMaxFails)
 	}
