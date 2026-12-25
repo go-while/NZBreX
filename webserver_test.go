@@ -1,15 +1,20 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	gotesting "testing"
+	"time"
 )
 
 const webTestNZB = `<?xml version="1.0" encoding="UTF-8"?>
@@ -207,5 +212,63 @@ func TestWebRoutesNeedLogin(t *gotesting.T) {
 	}
 	if c := login("webadmin0001", "wrongpass001"); c != 401 {
 		t.Errorf("wrong password: %d", c)
+	}
+}
+
+// A client that announced a body and never sent it held its connection for ever,
+// without a login. A logged-in upload may still take longer than webReadTimeout.
+func TestWebRequestBodyDeadline(t *gotesting.T) {
+	webTestServer(t, nil) // for its cleanup of the globals StartWebServer sets
+	file := filepath.Join(t.TempDir(), "webpasswd")
+	writeWebUser(t, file, "webadmin0001", "secretpass01", 0)
+	t.Setenv("TMPDIR", t.TempDir()) // the upload dir
+	oldFile, oldTimeout, oldDebug, oldSrv := webPasswdFile, webReadTimeout, cfg.opt.Debug, webSrv
+	webPasswdFile, webReadTimeout = file, 300*time.Millisecond
+	t.Cleanup(func() { webPasswdFile, webReadTimeout, cfg.opt.Debug, webSrv = oldFile, oldTimeout, oldDebug, oldSrv })
+
+	// post sends the body parts with a pause after each and returns the reply's status
+	post := func(addr, hdr string, size int, parts ...string) int {
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(10 * time.Second))
+		fmt.Fprintf(conn, "POST /upload HTTP/1.1\r\nHost: %s\r\n%s: 1\r\nContent-Length: %d\r\n%s\r\n", addr, webRequestHeader, size, hdr)
+		for _, part := range parts {
+			io.WriteString(conn, part)
+			time.Sleep(3 * webReadTimeout)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Logf("no reply: %v", err)
+			return 0
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	body, hdr := upload(t, "slow.nzb", webTestNZB, nil)
+	b, _ := io.ReadAll(body)
+	login := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("webadmin0001:secretpass01")) +
+		"\r\nContent-Type: " + hdr["Content-Type"] + "\r\n"
+	for _, debug := range []bool{false, true} {
+		cfg.opt.Debug = debug // the access log wraps the ResponseWriter
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr := ln.Addr().String()
+		ln.Close()
+		if err := StartWebServer(addr, &PROCESSOR{}); err != nil {
+			t.Fatal(err)
+		}
+		if code := post(addr, "", 1000); code != 401 {
+			t.Errorf("debug=%t: no login, body never sent: status %d, want 401", debug, code)
+		}
+		if code := post(addr, login, len(b), string(b[:100]), string(b[100:])); code != 200 {
+			t.Errorf("debug=%t: slow upload with a login: status %d, want 200", debug, code)
+		}
+		webSrv.Close()
 	}
 }
