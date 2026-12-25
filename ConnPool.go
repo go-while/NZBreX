@@ -543,6 +543,9 @@ getConnFromPool:
 
 				select {
 				case connitem = <-c.pool:
+				case <-time.After(time.Second):
+					// a closed conn or a failed dial frees a slot without parking anything: look again
+					continue getConnFromPool
 				case <-c.sessStop:
 					return nil, fmt.Errorf("error in ConnPool GetConn '%s': %w", c.provider.Name, errSessionStopped)
 				}

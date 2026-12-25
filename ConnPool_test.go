@@ -351,3 +351,34 @@ func TestGetConnFailedRedialKeepsNextConn(t *gotesting.T) {
 		t.Errorf("openConns: want 1, got %d", open)
 	}
 }
+
+// A caller waiting on a full pool only looked at parked conns: a slot freed by a
+// closed conn never woke it.
+func TestGetConnWaiterTakesFreedSlot(t *gotesting.T) {
+	c := testPool(t, serve(t, "200 ready\r\n"))
+	c.openConns = 1 // the only slot
+	held := pipeItem(t, c)
+	done := make(chan error, 1)
+	go func() {
+		ci, err := c.GetConn()
+		if err == nil {
+			ci.conn.Close()
+		}
+		done <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case err := <-done:
+		t.Fatalf("GetConn did not wait on a full pool: err=%v", err)
+	default:
+	}
+	c.CloseConn(held, nil)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("GetConn after a slot was freed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("GetConn still waits although a slot is free")
+	}
+}
