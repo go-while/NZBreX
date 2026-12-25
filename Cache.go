@@ -285,13 +285,10 @@ func (c *Cache) CacheWriter(item *segmentChanItem) (wrote_bytes int) {
 
 func (c *Cache) GetYenc(item *segmentChanItem) (filename string, filename_tmp string, yencdir string, fp string, fp_tmp string) {
 	//filename = fmt.Sprintf("%s.part.%d.yenc", filepath.Base(item.file.Filename), item.segment.Number)
-	base, ok := safeFileName(item.file.Filename)
-	if !ok {
-		base = SHA256str(item.file.Subject) // no usable name in the subject
-	}
-	filename = fmt.Sprintf("%s.%0"+item.s.D+"d", base, item.segment.Number)
-	filename_tmp = filename + ".tmp"
-	yencdir = filepath.Join(c.cachedir, *item.nzbhashname, "yenc")
+	filename = fmt.Sprintf("%s.%0"+item.s.D+"d", yencBaseName(item.file), item.segment.Number)
+	// a part posted twice may be written by two writers at once: each needs its own .tmp
+	filename_tmp = fmt.Sprintf("%s.%.8s.tmp", filename, item.hashedId)
+	yencdir = filepath.Join(c.cachedir, item.s.yencHashedname, "yenc")
 	fp = filepath.Join(yencdir, filename)
 	fp_tmp = filepath.Join(yencdir, filename_tmp)
 	return

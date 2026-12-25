@@ -76,7 +76,7 @@ Only one mode per process.
 ## Cache
 
 - The cache is a folder with subfolders for each NZB, holding downloaded **segment.art** files.
-- The subfolder is the sha256 hash of the nzb file; **.art** files are hashed by `<messageID@xyz>` (including `<` and `>`).
+- The subfolder is the sha256 hash of the NZB's file name; **.art** files are hashed by `<messageID@xyz>` (including `<` and `>`). The files of `-yencout` and `-yencmerge` are in `<that hash>-<hash of the articles in the NZB>/yenc`.
 - To fill your cache, set all providers to `'NoUpload': true`.
 - The cache is checked before download requests; uploads are always fed from cache if available.
 - DL/UL queues can rise and fall as items are checked and processed.

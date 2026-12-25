@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"log"
 	"path/filepath"
@@ -53,6 +54,7 @@ type SESSION struct {
 	sessId         uint64          // session ID
 	nzbName        string          // test.nzb
 	nzbHashedname  string          // the hashed name of the full filename with .extension
+	yencHashedname string          // folder of the yEnc parts and merged files: nzbHashedname and a hash of the articles
 	nzbPath        string          // /path/to/nzbDir/test.nzb(.gz)
 	nzbFile        *nzbparser.Nzb  // the parsed NZB file structure
 	nzbSize        int64           // the byte size of all the files in the nzb. will be > 0 if nzbFile is loaded or has been loaded before
@@ -235,7 +237,8 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 			// make() panic or allocate gigabytes
 			segmentList := make([]*segmentChanItem, 0, nzbfile.Segments)
 			// loop through all file tags within the NZB file
-			for _, file := range nzbfile.Files {
+			yencNames := make(map[string]bool, len(nzbfile.Files))
+			for i, file := range nzbfile.Files {
 				if cfg.opt.Debug {
 					fmt.Printf(">> nzbfile file='%#v'\n\n", file)
 				}
@@ -253,14 +256,19 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 					}
 					dlog(always, "NewsGroups: %v", s.nzbGroups)
 				}
+				// files with the same name would share their yEnc parts and the merged file
+				for yencNames[yencBaseName(&file)] {
+					file.Filename = fmt.Sprintf("%d-%s", i+1, yencBaseName(&file))
+				}
+				yencNames[yencBaseName(&file)] = true
 				// filling s.segmentList
 				for _, segment := range file.Segments {
 					dlog(cfg.opt.BUG, "append nzb to segmentList: Id='%s' file='%s'", segment.ID, file.Filename)
 					// If you add more fields to the 'segmentChanItem' struct, the compiler will catch missing initializations here and crash on compilation.
 					// mux := new(sync.RWMutex)
 					segmux := &loggedrwmutex.LoggedSyncRWMutex{Name: "segment-" + segment.ID} // use a logged sync mutex to log locking and unlocking
-					// the size is what the NZB claims: it becomes a buffer size (getYencBuf) and
-					// the padding for a missing part (YencMerge), so keep it in the range an article can have
+					// the size is what the NZB claims: it becomes a buffer size (getYencBuf),
+					// so keep it in the range an article can have
 					segment.Bytes = min(max(segment.Bytes, 0), cfg.opt.MaxArtSize)
 					// create a new segmentChanItem for each segment
 					item := &segmentChanItem{
@@ -295,6 +303,12 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 			if len(segmentList) == 0 {
 				return fmt.Errorf("error LaunchSession: no valid segment in NZB '%s'", s.nzbPath)
 			}
+			// another NZB with the same file name must not find the yEnc parts of this one
+			articles := sha256.New()
+			for _, item := range segmentList {
+				fmt.Fprintln(articles, item.file.Filename, item.segment.Number, item.segment.ID)
+			}
+			s.yencHashedname = fmt.Sprintf("%s-%x", s.nzbHashedname, articles.Sum(nil)[:8])
 			s.mux.Lock()
 			s.segmentList = segmentList
 			s.mux.Unlock()
@@ -406,7 +420,9 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 
 	result, runtime_info := s.Results(s.preparationStartTime)
 
-	s.YencMerge(&result)
+	if s.unfinished != "stopped" { // a stop should not wait for the merge: the next run does it
+		s.YencMerge(&result)
+	}
 
 	result = runtime_info + "\n> ###" + result + "\n\n> ###\n\n:end"
 

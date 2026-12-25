@@ -4,18 +4,25 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/go-while/NZBreX/yenc" // fork of chrisfarms with little mods
+	"github.com/javi11/nzbparser"
 )
 
 type yenc_item struct {
 	item  *segmentChanItem
 	yPart *yenc.Part
 	//	s *SESSION
+}
+
+// yencBaseName returns the name for the merged file, and for its part files before their number.
+func yencBaseName(file *nzbparser.NzbFile) string {
+	if base, ok := safeFileName(file.Filename); ok {
+		return base
+	}
+	return SHA256str(file.Subject) // no usable name in the subject
 }
 
 func (s *SESSION) YencMerge(result *string) {
@@ -25,20 +32,23 @@ func (s *SESSION) YencMerge(result *string) {
 	var waitMerge sync.WaitGroup
 	mergeStart := time.Now().Unix()
 	dlog(always, "Experimental YencWrite: try merging files....")
-	filenames := []string{}
-	for _, item := range s.segmentList {
-		if !slices.Contains(filenames, item.file.Filename) {
-			filenames = append(filenames, item.file.Filename)
+	files := [][]*segmentChanItem{} // the items of each file in the NZB: they are next to each other
+	for i, item := range s.segmentList {
+		if i == 0 || item.file != s.segmentList[i-1].file {
+			files = append(files, nil)
 		}
+		files[len(files)-1] = append(files[len(files)-1], item)
 	}
 
-	for _, fn := range filenames {
+	for _, items := range files {
 		// launch merging in parallel
 		waitMerge.Add(1)
 		getCoreLimiter()
-		go func(filename string, waitMerge *sync.WaitGroup) {
+		go func(items []*segmentChanItem, waitMerge *sync.WaitGroup) {
 			defer returnCoreLimiter()
 			defer waitMerge.Done()
+			file := items[0].file
+			filename := file.Filename
 			// the filename comes from the article subject: only its last element
 			// may name the target ("../../x" wrote outside the cache dir)
 			safe, ok := safeFileName(filename)
@@ -46,74 +56,68 @@ func (s *SESSION) YencMerge(result *string) {
 				dlog(always, "ERROR YencMerge: refusing filename %q from the subject", filename)
 				return
 			}
-			target := filepath.Join(cfg.opt.Cachedir, s.nzbHashedname, "yenc", safe)
+			target := filepath.Join(cfg.opt.Cachedir, s.yencHashedname, "yenc", safe)
 			if FileExists(target) {
 				dlog(always, "ERROR YencMerge: exists target='%s'", target)
 				return
 			}
-			var items []*segmentChanItem
-			// capture all items for our filename
-		loopItems:
-			for _, item := range s.segmentList {
-				if item.file.Filename != filename {
-					continue loopItems
+			dlog(always, "YencMerge: try merge fn='%s'", filename)
+			var parts []string // the part files in order
+			missing, firstMissing := 0, 0
+			miss := func(number, count int) {
+				if missing == 0 {
+					firstMissing = number
 				}
-
-				/* checking flagisYenc allows merging only ...
-				 * ... if parts have been downloaded this round
-				 */
-
-				/*
-					if !item.flagisYenc {
-						continue loopItems
-					}
-				*/
-
-				items = append(items, item)
-			} // end for s.segmentList
-			if len(items) == 0 {
-				dlog(always, "ERROR YencMerge: no items found to merge? fn='%s'", filename)
+				missing += count
+			}
+			last := 0 // highest part number so far: the items are sorted by it
+			for i, item := range items {
+				number := item.segment.Number
+				if i > 0 && number == items[i-1].segment.Number {
+					continue // posted twice: both articles have the same part file
+				}
+				if number-1 > last {
+					miss(last+1, number-1-last) // the NZB does not list them
+				}
+				last = max(last, number)
+				_, _, _, fp, _ := cache.GetYenc(item) // fp is "/path/to/cache/{yencHashedname}/yenc/[filename}.NNNN" file
+				if FileExists(fp) {
+					parts = append(parts, fp)
+				} else {
+					miss(number, 1)
+				}
+			}
+			for _, segment := range file.Segments {
+				if segment.Number > last { // listed with an invalid message-id: it has no item
+					miss(last+1, segment.Number-last)
+					last = segment.Number
+				}
+			}
+			if missing != 0 {
+				// Nothing is written: under its final name a padded file looked finished, and the
+				// next run, with all parts there, did not replace it. The part files stay for that run.
+				dlog(always, "ERROR YencMerge: fn='%s' not merged: %d parts missing, first partNo=%d (%d parts are there)", filename, missing, firstMissing, len(parts))
 				return
 			}
-			dlog(always, "YencMerge: try merge fn='%s'", filename)
-			deleted := false
-			missingParts := 0
-		mergeItems:
-			for _, item := range items {
-				partname, _, _, fp, _ := cache.GetYenc(item) // fp is "/path/to/cache/{nzbhashname}/yenc/[filename}.NNNN" file
-				if !FileExists(fp) {
-					missingParts++
-					if strings.HasSuffix(filename, ".par") || strings.HasSuffix(filename, ".par2") {
-						if deleted {
-							continue mergeItems
-						}
-						if cfg.opt.Debug {
-							dlog(always, "WARN YencMerge: missing partNo=%d fn='%s' not merging...", item.segment.Number, filename)
-						}
-						if FileExists(target + ".tmp") {
-							if err := os.Remove(target + ".tmp"); err != nil {
-								dlog(always, "ERROR YencMerge: remove fn='%s'.tmp failed err='%v'", filename, err)
-								return
-							}
-						}
-						deleted = true
-						continue mergeItems
-					}
-					dlog(always, "WARN YencMerge: fn='%s' missing partNo=%d writing %d nullbytes", filename, item.segment.Number, item.segment.Bytes)
-					if err := AppendFileBytes(item.segment.Bytes, target+".tmp"); err != nil {
-						dlog(always, "ERROR YencMerge: AppendFile nullbytes err='%v'", err)
-						return
-					}
-					continue mergeItems
-				}
+			if file.TotalSegments > last {
+				// only a warning: the number pair in the subject may count something else
+				dlog(always, "WARN YencMerge: fn='%s' may be incomplete: %d parts by its subject, the NZB lists %d", filename, file.TotalSegments, last)
+			}
+			// AppendFile appends: a .tmp left by a killed merge would stay in front of the parts
+			if err := os.Remove(target + ".tmp"); err != nil && !os.IsNotExist(err) {
+				dlog(always, "ERROR YencMerge: remove old .tmp fn='%s' err='%v'", filename, err)
+				return
+			}
+			defer os.Remove(target + ".tmp") // on errors: after the rename there is none
+			for _, fp := range parts {
 				if cfg.opt.Debug {
-					dlog(always, "... merging part: '%s'", partname)
+					dlog(always, "... merging part: '%s'", filepath.Base(fp))
 				}
-				if err := AppendFile(fp, target+".tmp", cfg.opt.YencDelParts); err != nil {
+				if err := AppendFile(fp, target+".tmp", false); err != nil {
 					dlog(always, "ERROR YencMerge AppendFile err='%v'", err)
 					return
 				}
-			} // end for items
+			}
 
 			// debug verify testhash
 			testhash := ""
@@ -146,22 +150,21 @@ func (s *SESSION) YencMerge(result *string) {
 				dlog(always, "YencMerge: Verify hash OK fn='%s'", filename)
 			} // end debug verify testhash
 
-			if deleted || missingParts > 0 {
-				if cfg.opt.Debug {
-					dlog(always, "YencMerge: missingParts=%d fn='%s' deleted=%t", missingParts, filename, deleted)
-				}
-			}
-
 			// finally rename
-			if !deleted {
-				if err := os.Rename(target+".tmp", target); err != nil {
-					dlog(always, "ERROR YencMerge: move .tmp failed fn='%s' err='%v'", filename, err)
-					return
+			if err := os.Rename(target+".tmp", target); err != nil {
+				dlog(always, "ERROR YencMerge: move .tmp failed fn='%s' err='%v'", filename, err)
+				return
+			}
+			if cfg.opt.YencDelParts { // only now: until the rename they are the only good copy
+				for _, fp := range parts {
+					if err := os.Remove(fp); err != nil {
+						dlog(always, "ERROR YencMerge: remove part err='%v'", err)
+					}
 				}
 			}
-			dlog(always, "YencMerge: OK fn='%s'", filename)
-		}(fn, &waitMerge) // end go func
-	} // end for filename
+			dlog(always, "YencMerge: OK fn='%s' target='%s'", filename, target)
+		}(items, &waitMerge) // end go func
+	} // end for files
 
 	waitMerge.Wait()
 	mergeTook := time.Now().Unix() - mergeStart
