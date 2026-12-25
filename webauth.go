@@ -57,6 +57,8 @@ type webAuth struct {
 	cache   map[[32]byte]time.Time // sha256(user, password) → when the check expires
 	checks  chan struct{}
 	fails   map[string]*loginFails // client address → failed logins (under mu)
+
+	reloadMu sync.Mutex // one reloadIfChanged at a time: two would import a new user twice
 }
 
 // newWebAuth loads the web passwd file. A file with no usable users is an
@@ -101,6 +103,8 @@ func (a *webAuth) load() error {
 
 // reloadIfChanged picks up edits to the file and new .new.* files.
 func (a *webAuth) reloadIfChanged() {
+	a.reloadMu.Lock()
+	defer a.reloadMu.Unlock()
 	mergeNewPasswdFiles(a.file)
 	st, err := os.Stat(a.file)
 	if err != nil {

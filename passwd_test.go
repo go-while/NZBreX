@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	gotesting "testing"
 	"time"
 )
@@ -61,5 +63,47 @@ func TestMergeIntoFileWithoutFinalNewline(t *gotesting.T) {
 	}
 	if users["webadmin0001"] == nil || users["webadmin0002"] == nil || len(users) != 2 {
 		t.Errorf("users after the merge: %v, want both", users)
+	}
+}
+
+// Logins at the same moment each imported the same .new file.
+func TestParallelReloadsImportOnce(t *gotesting.T) {
+	padding := []byte(strings.Repeat("# padding: the import takes long enough to overlap\n", 40000))
+	for round := 0; round < 10; round++ {
+		file := filepath.Join(t.TempDir(), "webpasswd")
+		writeWebUser(t, file, "webadmin0001", "secretpass01", 0)
+		a, err := newWebAuth(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file+".new.1", padding, 0600); err != nil {
+			t.Fatal(err)
+		}
+		writeWebUser(t, file+".new.1", "webadmin0002", "secretpass02", 0)
+		var wg sync.WaitGroup
+		for i := 0; i < 16; i++ {
+			wg.Go(a.reloadIfChanged)
+		}
+		wg.Wait()
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(b), "webadmin0002|"); n != 1 {
+			t.Fatalf("round %d: the new user is in the file %d times, want once", round, n)
+		}
+	}
+}
+
+// A .new file seen between its creation and the write was removed: the user was lost.
+func TestMergeLeavesUnwrittenFile(t *gotesting.T) {
+	file := filepath.Join(t.TempDir(), "webpasswd")
+	writeWebUser(t, file, "webadmin0001", "secretpass01", 0)
+	if err := os.WriteFile(file+".new.1", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	mergeNewPasswdFiles(file)
+	if _, err := os.Stat(file + ".new.1"); err != nil {
+		t.Errorf("the empty .new file is gone: %v", err)
 	}
 }

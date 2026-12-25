@@ -150,6 +150,9 @@ func mergeNewPasswdFiles(filename string) {
 				return
 			}
 			defer f.Close()
+			if st, err := f.Stat(); err != nil || st.Size() == 0 {
+				return // created but not written yet (appendPasswdUser): next time
+			}
 			mainf, err := os.OpenFile(filename, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0640)
 			if err != nil {
 				log.Printf("Could not open %s for appending: %v", filename, err)
