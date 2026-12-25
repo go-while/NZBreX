@@ -298,6 +298,7 @@ func (s *SESSION) GoDownsRoutine(wid int, provider *Provider, item *segmentChanI
 		item.mux.Lock() // mutex #030b
 		//isdead := len(item.availableOn) == 0 && len(item.missingOn) == len(s.providerList) // check me bug? NoDownload-flag !
 		isdead := s.IsSegmentStupid(item, false)
+		nAvail, nIgnore, nMissing := len(item.availableOn), len(item.ignoreDlOn), len(item.missingOn) // for the log line below
 		item.flaginDL = false
 		item.mux.Unlock() // mutex #030b
 
@@ -313,7 +314,7 @@ func (s *SESSION) GoDownsRoutine(wid int, provider *Provider, item *segmentChanI
 			s.fileStatLock.Unlock()
 		}
 
-		dlog((code == 430 && cfg.opt.Print430), "INFO DownsRoutine code=430 msg='%s' seg.Id='%s' seg.N=%d isdead=%t availableOn=%d ignoreDlOn=%d missingOn=%d pl=%d", msg, item.segment.ID, item.segment.Number, isdead, len(item.availableOn), len(item.ignoreDlOn), len(item.missingOn), len(s.providerList))
+		dlog((code == 430 && cfg.opt.Print430), "INFO DownsRoutine code=430 msg='%s' seg.Id='%s' seg.N=%d isdead=%t availableOn=%d ignoreDlOn=%d missingOn=%d pl=%d", msg, item.segment.ID, item.segment.Number, isdead, nAvail, nIgnore, nMissing, len(s.providerList))
 
 	} // end switch code
 

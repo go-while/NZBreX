@@ -1,9 +1,12 @@
 package main
 
-// End-to-end tests: downloads that fail, and accounts that go away for good.
+// Tests, most of them end to end: downloads that fail, and accounts that go away for good.
 
 import (
+	"bufio"
 	"net"
+	"net/textproto"
+	"sync"
 	gotesting "testing"
 
 	"github.com/go-while/nntp-testkit/fakeserver"
@@ -77,4 +80,44 @@ func TestE2EGroupAccountNeverStarts(t *gotesting.T) {
 	if n := srv.Count("ARTICLE"); n != maxItemFails {
 		t.Errorf("%d ARTICLE, want %d\n%s", n, maxItemFails, e2eTail([]byte(out)))
 	}
+}
+
+// The log line for a 430 to ARTICLE read the item's maps without its lock, while the divider
+// may write them. Only the race detector sees it (go test -race).
+func TestDownload430Race(t *gotesting.T) {
+	s, item := testReupItem("a", "b")
+	item.ignoreDlOn = map[int]bool{}
+	cli, srv := net.Pipe()
+	defer cli.Close()
+	go func() {
+		defer srv.Close()
+		for c := textproto.NewConn(srv); ; {
+			if _, err := c.ReadLine(); err != nil || c.PrintfLine("430 No such article") != nil {
+				return
+			}
+		}
+	}()
+	sharedCC := make(chan *ConnItem, 1)
+	sharedCC <- &ConnItem{c: s.providerList[0].ConnPool, conn: cli, srvtp: textproto.NewConn(cli), writer: bufio.NewWriter(cli)}
+	done := make(chan struct{})
+	var divider sync.WaitGroup
+	divider.Go(func() {
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				item.mux.Lock()
+				item.ignoreDlOn[1] = true
+				item.mux.Unlock()
+			}
+		}
+	})
+	for range 50 {
+		if code, err := s.GoDownsRoutine(1, s.providerList[0], item, sharedCC); code != 430 || err != nil {
+			t.Fatalf("code=%d err=%v, want 430", code, err)
+		}
+	}
+	close(done)
+	divider.Wait()
 }
