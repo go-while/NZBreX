@@ -251,6 +251,41 @@ func TestDecodeCRCMismatch(t *testing.T) {
 	require.Contains(t, err.Error(), "ERROR CRC32 expected hash '0xdeadbeef' but got '0x55bc801d'")
 }
 
+// decodeArticle decodes art, an article body as NNTP sends it.
+func decodeArticle(art []byte) ([]byte, Meta, error) {
+	dec := AcquireDecoderWithReader(bytes.NewReader(art))
+	defer ReleaseDecoder(dec)
+	got, err := io.ReadAll(dec)
+	return got, dec.Meta(), err
+}
+
+// singlePart returns "foobar" as a single-part article.
+func singlePart(name, crcField string) []byte {
+	return []byte(fmt.Sprintf("=ybegin line=128 size=6 name=%s\r\n%s\r\n=yend size=6%s\r\n.\r\n", name, NewEncoder().Encode([]byte("foobar")), crcField))
+}
+
+// A checksum field that can't be read is damage, a trailer without one is not.
+func TestDecodeUnreadableCRC(t *testing.T) {
+	multi := func(crcField string) []byte {
+		return bytes.Replace(body([]byte("foobar")), []byte(" pcrc32=9ef61f95"), []byte(crcField), 1)
+	}
+	for _, tc := range []struct {
+		name string
+		art  []byte
+		want error
+	}{
+		{"multipart, bad digit", multi(" pcrc32=9efg1f95"), ErrCrcMismatch},
+		{"multipart, no field", multi(""), nil},
+		{"multipart, only the file's crc32", multi(" crc32=12345678"), nil},
+		{"single part, bad digit", singlePart("foo", " crc32=9efg1f95"), ErrCrcMismatch},
+		{"single part, no field", singlePart("foo", ""), nil},
+	} {
+		got, _, err := decodeArticle(tc.art)
+		require.ErrorIs(t, err, tc.want, tc.name)
+		require.Equal(t, "foobar", string(got), tc.name)
+	}
+}
+
 // TestDecodeSizeMismatch tests decoding data with a size mismatch
 func TestDecodeSizeMismatch(t *testing.T) {
 	raw := []byte{1, 2, 3}

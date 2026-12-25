@@ -59,6 +59,7 @@ type Decoder struct {
 	part  bool
 	end   bool
 	crc   bool
+	noHex bool // the checksum field of =yend is there but unreadable
 
 	State       State
 	format      Format
@@ -300,6 +301,8 @@ loop:
 				}
 			} else if d.format == FormatYenc && ((!d.part && d.m.Size != d.endSize) || (d.endSize != d.actualSize)) {
 				err = fmt.Errorf("[rapidyenc] expected size %d but got %d: %w", d.m.Size, d.actualSize, ErrDataCorruption)
+			} else if d.format == FormatYenc && d.noHex {
+				err = fmt.Errorf("[rapidyenc] unreadable CRC32 in \"=yend\" trailer, seg.Id='%s' err: %w", *d.segId, ErrCrcMismatch)
 			} else if d.format == FormatYenc && d.crc && d.expectedCrc != d.m.Hash {
 				// If we have a segment ID, use it for debugging otherwise use an empty string.
 				err = fmt.Errorf("[rapidyenc] ERROR CRC32 expected hash '%#08x' but got '%#08x'! seg.Id='%s' err: %w", d.expectedCrc, d.m.Hash, *d.segId, ErrCrcMismatch)
@@ -375,6 +378,7 @@ func (d *Decoder) Reset() {
 	d.part = false
 	d.end = false
 	d.crc = false
+	d.noHex = false
 
 	d.State = StateCRLF
 	d.format = FormatUnknown
@@ -428,14 +432,15 @@ func (d *Decoder) processYenc(line []byte) {
 			dlog(d.debug1, "DEBUG: =ypart found, body starts")
 		} else if bytes.HasPrefix(line, []byte("=yend ")) {
 			d.end = true
+			field := " crc32="
 			if d.part {
-				if crc, err := extractCRC(line, []byte(" pcrc32=")); err == nil {
-					d.expectedCrc = crc
-					d.crc = true
-				}
-			} else if crc, err := extractCRC(line, []byte(" crc32=")); err == nil {
+				field = " pcrc32="
+			}
+			if crc, err := extractCRC(line, []byte(field)); err == nil {
 				d.expectedCrc = crc
 				d.crc = true
+			} else if err != errCrcNotfound {
+				d.noHex = true // damaged: not the same as a trailer without a checksum
 			}
 			d.endSize, _ = extractInt(line, []byte(" size="))
 			dlog(d.debug1, "DEBUG: =yend found")
