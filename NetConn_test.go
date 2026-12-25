@@ -379,3 +379,12 @@ func TestUploadHasOneDateAndPath(t *gotesting.T) {
 	_, item = readAs(yencMode{}, 0, art)
 	checkSent(t, "no Path: in the list", item.article, want)
 }
+
+// An article from the cache was sent with the Date of its download. Files of
+// older versions may hold two Date or Path headers.
+func TestUploadSetsDateOfCachedArticle(t *gotesting.T) {
+	yencModesSetup(t)
+	oldDate := "Mon, 01 Jan 2024 00:00:00 +0000"
+	checkSent(t, "from the cache", []string{"date: " + oldDate, "Subject: s", " t", "PATH: a!b", " !c", "Message-ID: <a@b>", "Date: " + oldDate, "Path: not-for-mail", "", "Date: " + oldDate, "", ".x"},
+		"Subject: s\n t\nMessage-ID: <a@b>\nDate: NOW\nPath: not-for-mail\n\nDate: "+oldDate+"\n\n..x\n.\n")
+}
