@@ -524,14 +524,24 @@ func (s *SESSION) GoReupsRoutine(wid int, provider *Provider, item *segmentChanI
 	} else if retry {
 
 		dlog(always, "Flag Retry seg.Id='%s' @ '%s'", item.segment.ID, provider.Name)
+		freemem = false // the retry needs the article
 		item.mux.Lock()
+		item.fails++
 		item.retryIn = time.Now().Unix() + 15
-		item.retryOn[provider.id] = true
+		for pid, prov := range s.providerList {
+			if prov.Group != provider.Group {
+				continue
+			}
+			if item.fails < maxItemFails {
+				item.retryOn[pid] = true
+			} else {
+				item.errorOn[pid] = true // give up there: a server may answer 436 for ever
+			}
+		}
 		item.flaginUP = false
 		item.mux.Unlock()
 		//GCounter.Decr("upQueueCnt") // DISABLED
 		//GCounter.Decr("TOTAL_upQueueCnt") // DISABLED
-		//freemem = true //REVIEW: should we clear memory here? maybe not, because we want to retry this item later!
 	}
 
 	if freemem {

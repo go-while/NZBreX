@@ -81,3 +81,22 @@ func TestE2ERejectedArticleKeepsMemSlot(t *gotesting.T) {
 		t.Errorf("%d articles reached an upload routine without a mem slot", got)
 	}
 }
+
+// 436 (try again later), to the command and after the article: the article is
+// offered again, and the pending retries (2 x 15 s) hold off the divider's force quit.
+func TestE2EIHAVE436IsRetried(t *gotesting.T) {
+	t.Parallel()
+	srv, stored := e2eUpTarget(t, "IHAVE", func(n int64) (string, string) {
+		switch n {
+		case 1:
+			return "436 Try again later", ""
+		case 2:
+			return "", "436 Try again later"
+		}
+		return "", "235 Stored"
+	})
+	out := e2eUpload(t, 1, []e2eProvider{e2eProv("b", srv, true)})
+	if got := srv.Count("IHAVE"); got != 3 || stored.Load() != 1 {
+		t.Errorf("%d IHAVE, %d stored, want 3 and 1\n%s", got, stored.Load(), e2eTail([]byte(out)))
+	}
+}

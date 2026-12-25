@@ -1,6 +1,13 @@
 package main
 
-import gotesting "testing"
+import (
+	"bufio"
+	"net"
+	"net/textproto"
+	gotesting "testing"
+
+	"github.com/go-while/go-loggedrwmutex"
+)
 
 // IsSegmentStupid counts providers, not list lengths: a provider in both
 // missingOn and ignoreDlOn (bad CRC, 451) used to count twice, so a part that
@@ -33,5 +40,72 @@ func TestIsSegmentStupid(t *gotesting.T) {
 		if got := s.IsSegmentStupid(item, true); got != c.dead {
 			t.Errorf("%s: dead=%t, want %t", c.name, got, c.dead)
 		}
+	}
+}
+
+// testReupItem returns a session with one provider per group name, all taking POST
+// and IHAVE, and a downloaded article that is missing on all of them.
+func testReupItem(groups ...string) (*SESSION, *segmentChanItem) {
+	testCfg()
+	if GCounter == nil {
+		GCounter = NewCounter(10)
+	}
+	s, item := &SESSION{}, testItem("<up@test>")
+	item.article, item.memlocked = []string{"Subject: x", "", "body"}, 1
+	item.availableOn, item.missingOn, item.uploadedTo = map[int]bool{}, map[int]bool{}, map[int]bool{}
+	item.unwantedOn, item.retryOn, item.errorOn = map[int]bool{}, map[int]bool{}, map[int]bool{}
+	for id, group := range groups {
+		p := &Provider{Name: group, Group: group, id: id, mux: &loggedrwmutex.LoggedSyncRWMutex{Name: group}}
+		p.capabilities.post, p.capabilities.ihave = true, true
+		p.ConnPool = &ConnPool{provider: p, mux: &loggedrwmutex.LoggedSyncRWMutex{Name: "pool-" + group}}
+		s.providerList = append(s.providerList, p)
+		item.missingOn[id] = true
+	}
+	return s, item
+}
+
+// testReup uploads item to provider pid, whose server answers the command with first
+// and, if final is set, the article with final.
+func testReup(s *SESSION, pid int, item *segmentChanItem, first, final string) (connKept bool, err error) {
+	cli, srv := net.Pipe()
+	defer cli.Close()
+	go func() {
+		defer srv.Close()
+		c := textproto.NewConn(srv)
+		c.ReadLine()
+		c.PrintfLine("%s", first)
+		if final != "" {
+			c.ReadDotLines()
+			c.PrintfLine("%s", final)
+		}
+	}()
+	sharedCC := make(chan *ConnItem, 1)
+	sharedCC <- &ConnItem{c: s.providerList[pid].ConnPool, conn: cli, srvtp: textproto.NewConn(cli), writer: bufio.NewWriter(cli)}
+	item.flaginUP = true
+	_, err = s.GoReupsRoutine(1, s.providerList[pid], item, sharedCC)
+	return <-sharedCC != nil, err
+}
+
+// 436 keeps the article for a retry, on every account of the group, and gives the
+// group up after maxItemFails: a server may answer 436 for ever.
+func TestReupIHAVE436(t *gotesting.T) {
+	s, item := testReupItem("b", "b", "c")
+	s.providerList[0].PreferIHAVE = true
+	for n := 1; n <= maxItemFails; n++ {
+		clear(item.retryOn) // pushUP does it when the wait is over
+		if kept, err := testReup(s, 0, item, "335 Send it", "436 Try again later"); !kept || err != nil {
+			t.Fatalf("try %d: conn kept=%t err=%v, want it kept without an error", n, kept, err)
+		}
+		if len(item.article) == 0 {
+			t.Fatalf("try %d: the article is gone, no retry possible", n)
+		}
+		for pid := range 2 {
+			if last := n == maxItemFails; item.retryOn[pid] == last || item.errorOn[pid] != last {
+				t.Errorf("try %d: account %d: retryOn=%t errorOn=%t", n, pid, item.retryOn[pid], item.errorOn[pid])
+			}
+		}
+	}
+	if item.retryOn[2] || item.errorOn[2] {
+		t.Error("the other group is marked too")
 	}
 }
