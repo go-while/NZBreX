@@ -940,6 +940,21 @@ providerDl:
 		} // end select
 		//}
 	} // end for providerDl
+
+	if item.flagCache && len(item.article) == 0 {
+		// No source, but it is in the cache, and any group's download routine can read that.
+		// All groups have one running: each has checked this item.
+		IncreaseDLQueueCnt()
+		select {
+		case s.segmentChansDowns[s.providerList[0].Group] <- item:
+			item.flaginDL = true
+			item.pushedDL++
+			GCounter.Incr("TOTAL_dlQueueCnt")
+			return true, 0, nil
+		default:
+			DecreaseDLQueueCnt() // not queued
+		}
+	}
 	return false, 1, nil
 } // end func pushDL
 
@@ -1198,10 +1213,13 @@ forever:
 			}
 
 			//if len(item.availableOn) == 0 && len(item.missingOn) == providersCnt {
-			if s.IsSegmentStupid(item, false) { // check me bug? NoDownload-flag !
+			useCache := item.flagCache && (allowUp && s.hasUploadTarget(item) || wantDownload(item)) // needs no source
+			if !useCache && s.IsSegmentStupid(item, false) {                                         // check me bug? NoDownload-flag !
 				// segment is not available to download on any provider...
 				dead++
 				doContinue = true
+				// it was read from the cache, but no provider took it
+				retireDone = item.flagCache && item.memlocked > 0 && !item.flaginUP && !item.flaginDL
 			}
 
 			if (item.flagisUP || len(item.missingOn) == 0 && s.onAllProviders(item)) && !wantDownload(item) {

@@ -108,3 +108,45 @@ func TestE2EYencOutFromCache(t *gotesting.T) {
 		e2eRun(t, dir, []e2eProvider{e2eProv("a", e2eReader(t, plain, nil), false)}, plain, "-dlall", "-crc32", "-yencout")
 	})
 }
+
+// Articles that no provider has any more are still uploaded, and decoded, from the cache.
+func TestE2ECachedArticleWithoutSource(t *gotesting.T) {
+	f := e2eMakeFile("small.bin", yenc.Random, 6000, 1000, 3, yenc.Options{})
+	files, id := []e2eFile{f}, f.ids[1]
+	gone := func(string) bool { return true }
+	for _, c := range []struct {
+		name  string
+		posts int // articles stored on b
+	}{{"uploaded", 6}, {"one damaged", 5}, {"refused", 0}} {
+		t.Run(c.name, func(t *gotesting.T) {
+			dir := t.TempDir()
+			path := e2eFillCache(t, dir, files, nil)(id)
+			opts := fakeserver.Options{Store: e2eStore(files, gone)}
+			switch c.name {
+			case "one damaged":
+				if err := os.WriteFile(path, []byte(e2eCacheText(f, 1, id, f.parts[1][:3])), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			case "refused":
+				opts.Faults.Override = map[string][]string{"POST": {"440 posting not permitted"}}
+			}
+			srvB := fakeserver.New(t, opts)
+			out := e2eRun(t, dir, []e2eProvider{e2eProv("a", e2eReader(t, files, gone), false), e2eProv("b", srvB, true)}, files, "-crc32", "-mem", "2")
+			posted := opts.Store.Posted()
+			if len(posted) != c.posts || srvB.Count("POST") < max(c.posts, 5) {
+				t.Errorf("b got %d articles in %d POST commands, want %d\n%s", len(posted), srvB.Count("POST"), c.posts, e2eTail([]byte(out)))
+			}
+			for _, p := range posted {
+				if i := slices.Index(f.ids, strings.Trim(p.MessageID, "<>")); i < 0 || !slices.Equal(p.Body, f.parts[i]) {
+					t.Errorf("%s was not posted as it was cached", p.MessageID)
+				}
+			}
+		})
+	}
+	t.Run("yencout", func(t *gotesting.T) {
+		dir := t.TempDir()
+		e2eFillCache(t, dir, files, nil)
+		out := e2eRun(t, dir, []e2eProvider{e2eProv("a", e2eReader(t, files, gone), false)}, files, "-dlall", "-crc32", "-yencout", "-yencmerge")
+		e2eCheckMerged(t, dir, files, out)
+	})
+}
