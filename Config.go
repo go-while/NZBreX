@@ -231,6 +231,7 @@ type segmentChanItem struct {
 	flagisYenc       bool                             // if true, item has been written to yenc cache
 	flagCache        bool                             // if true, item is cached
 	retireWhenCached bool                             // downloaded with nowhere to upload it: the cache writer gives its mem slot back
+	cacheFailed      bool                             // the cache writer could not store it
 	memlocked        int                              // 1 while the item holds a mem slot; only MemLimiter sets it, under its mux
 	checkedOn        int                              // counts up if item has been checked on a provider
 	pushedDL         int                              // a counter for debugging

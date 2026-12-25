@@ -769,7 +769,7 @@ func (s *SESSION) hasUploadTarget(item *segmentChanItem) bool {
 } // end func hasUploadTarget
 
 // retireNoUploadTarget returns the mem slot of an item that will never be uploaded,
-// and drops its article when nothing else needs it (cache written or off, no yenc output).
+// and drops its article when nothing else needs it (cache written, failed or off).
 func (s *SESSION) retireNoUploadTarget(item *segmentChanItem) {
 	retireItem("DV:noUploadTarget", item)
 } // end func retireNoUploadTarget
@@ -777,8 +777,8 @@ func (s *SESSION) retireNoUploadTarget(item *segmentChanItem) {
 func retireItem(who string, item *segmentChanItem) {
 	item.mux.Lock()
 	locked := item.memlocked > 0
-	if locked && !cfg.opt.YencWrite && !item.flaginYenc && (!cacheON || item.flagCache) {
-		item.article = nil // free memory
+	if !cacheON || item.flagCache || item.cacheFailed {
+		item.article = nil // free memory, also if the slot went back earlier (the yenc writer has its own data)
 	}
 	item.mux.Unlock()
 	if locked {
@@ -800,7 +800,7 @@ func (s *SESSION) retireAfterDownload(item *segmentChanItem) {
 		item.mux.Unlock()
 		return // the upload returns the slot
 	}
-	now := !cacheON || item.flagCache
+	now := !cacheON || item.flagCache || item.cacheFailed
 	if !now {
 		item.retireWhenCached = true
 	}
@@ -813,10 +813,9 @@ func (s *SESSION) retireAfterDownload(item *segmentChanItem) {
 // afterCacheWrite is called by the cache writer after each item: see retireAfterDownload.
 func afterCacheWrite(item *segmentChanItem) {
 	item.mux.Lock()
-	retire := item.retireWhenCached && item.flagCache
-	if retire {
-		item.retireWhenCached = false
-	}
+	item.cacheFailed = !item.flagCache
+	retire := item.retireWhenCached
+	item.retireWhenCached = false
 	item.mux.Unlock()
 	if retire {
 		retireItem("CW:noUploadTarget", item)
@@ -1291,6 +1290,7 @@ forever:
 		TdlQ := GCounter.GetValue("TOTAL_dlQueueCnt")
 		yeQ = GCounter.GetValue("yencQueueCnt")
 		TyeQ := GCounter.GetValue("TOTAL_yencQueueCnt")
+		caQ := GCounter.GetValue("cacheQueueCnt")
 		// print some stats and check if we're done
 		if !cfg.opt.Bar && (cfg.opt.Verbose || cfg.opt.Debug) {
 			CNTc, CNTd, CNTu := GCounter.GetValue("GoCheckRoutines"), GCounter.GetValue("GoDownsRoutines"), GCounter.GetValue("GoReupsRoutines")
@@ -1426,16 +1426,16 @@ forever:
 
 		// checkedOn only changes in check routines: once all are gone, unchecked items stay unchecked.
 		// Finish what is in flight, then quit instead of waiting for checked == todo forever.
-		if checked != todo && checkersGone && inup == 0 && indl == 0 && inretry == 0 && inyenc == 0 && dlQ == 0 && upQ == 0 && yeQ == 0 {
+		if checked != todo && checkersGone && inup == 0 && indl == 0 && inretry == 0 && inyenc == 0 && dlQ == 0 && upQ == 0 && yeQ == 0 && caQ == 0 {
 			dlog(always, "WARN [DV] all check routines are gone, %d/%d items were not checked on every provider: giving up on them", todo-checked, todo)
 			closeCase, s.unfinished = "checkersGone", "checkersGone"
 			break forever
 		}
 
 		// continue as long as any of this triggers because stuff is still in queues and processing
-		if checked != todo || inup > 0 || indl > 0 || inretry > 0 || inyenc > 0 || dlQ > 0 || upQ > 0 || yeQ > 0 {
-			dlog(cfg.opt.DebugWorker, "\n[DV] continue [ allOk=%d | checked=%d !=? todo=%d | done=%d | TupQ=%d !=? isup=%d || TdlQ=%d !=? isdl=%d || inup=%d > 0? || indl=%d > 0? || inretry=%d > 0? || dlQ=%d > 0? || upQ=%d > 0? || yeQ=%d > 0? ]\n",
-				allOk, checked, todo, done, TupQ, isup, TdlQ, isdl, inup, indl, inretry, dlQ, upQ, yeQ)
+		if checked != todo || inup > 0 || indl > 0 || inretry > 0 || inyenc > 0 || dlQ > 0 || upQ > 0 || yeQ > 0 || caQ > 0 {
+			dlog(cfg.opt.DebugWorker, "\n[DV] continue [ allOk=%d | checked=%d !=? todo=%d | done=%d | TupQ=%d !=? isup=%d || TdlQ=%d !=? isdl=%d || inup=%d > 0? || indl=%d > 0? || inretry=%d > 0? || dlQ=%d > 0? || upQ=%d > 0? || yeQ=%d > 0? || caQ=%d > 0? ]\n",
+				allOk, checked, todo, done, TupQ, isup, TdlQ, isdl, inup, indl, inretry, dlQ, upQ, yeQ, caQ)
 			continue forever
 		}
 
@@ -1522,6 +1522,20 @@ forever:
 	} // end forever
 	if s.unfinished != "" && s.stopped() {
 		s.unfinished = "stopped" // stop() came during the last round: the routines it ended look like a give-up
+	}
+	if s.unfinished == "" && (cfg.opt.DlAll || cfg.opt.DlMissing) {
+		notCached := 0
+		for _, item := range s.segmentList {
+			item.mux.RLock()
+			if item.cacheFailed {
+				notCached++
+			}
+			item.mux.RUnlock()
+		}
+		if notCached > 0 {
+			dlog(always, "WARN [DV] %d downloaded articles could not be written to the cache", notCached)
+			s.unfinished = "notCached"
+		}
 	}
 
 	dlog(cfg.opt.DebugWorker, "%s\n   WorkDivider quit: closeCase='%s'", logstring, closeCase)
