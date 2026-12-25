@@ -288,6 +288,9 @@ func (p *PROCESSOR) LaunchSession(s *SESSION, nzbfilepath string, waitSession *s
 					segmentList = append(segmentList, item)
 				}
 			}
+			if len(segmentList) == 0 {
+				return fmt.Errorf("error LaunchSession: no valid segment in NZB '%s'", s.nzbPath)
+			}
 			s.mux.Lock()
 			s.segmentList = segmentList
 			s.mux.Unlock()

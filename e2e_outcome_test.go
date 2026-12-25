@@ -124,3 +124,14 @@ func TestE2ENoUsableProviderFails(t *gotesting.T) {
 		{Name: "noconns", Host: "127.0.0.1", Port: 1, Enabled: true},
 	}, "no usable provider")
 }
+
+// An NZB in which every message-id is unusable has nothing left to check.
+func TestE2ENoValidSegmentFails(t *gotesting.T) {
+	srv := fakeserver.New(t, fakeserver.Options{Store: e2eStore(nil, nil), StoreOpts: fakeserver.StoreOptions{ReaderOnly: true}})
+	dir := t.TempDir()
+	nzb := strings.ReplaceAll(testNZB, "@test", " x@test") // a space in the id
+	if err := os.WriteFile(filepath.Join(dir, "job.nzb"), []byte(nzb), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e2eFails(t, dir, []e2eProvider{e2eProv("a", srv, false)}, "no valid segment")
+}
