@@ -2,7 +2,9 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"github.com/go-while/NZBreX/rapidyenc"
+	"io"
 	"net"
 	"net/textproto"
 	"runtime"
@@ -165,12 +167,12 @@ func TestReadDotLinesBrokenYencIsBadCrc(t *gotesting.T) {
 	}
 
 	// =ybegin and =ypart, but no =yend: rapidyenc fails
-	code, item := readArticle(t, 4, "Subject: x\r\n\r\n=ybegin part=1 total=1 line=128 size=3 name=x\r\n=ypart begin=1 end=3\r\nabc\r\n")
+	code, item := readArticle(t, 4, "Subject: x\r\nMessage-ID: <a@b>\r\n\r\n=ybegin part=1 total=1 line=128 size=3 name=x\r\n=ypart begin=1 end=3\r\nabc\r\n")
 	if code != 99932 {
 		t.Fatalf("broken yEnc article: code=%d len(article)=%d, want 99932 (bad crc)", code, len(item.article))
 	}
 
-	code, item = readArticle(t, 4, "Subject: plain\r\n\r\nhello world\r\nsecond line\r\n")
+	code, item = readArticle(t, 4, "Subject: plain\r\nMessage-ID: <a@b>\r\n\r\nhello world\r\nsecond line\r\n")
 	if code == 99932 || len(item.article) == 0 {
 		t.Fatalf("plain text article: code=%d len(article)=%d, want its content", code, len(item.article))
 	}
@@ -182,4 +184,145 @@ func TestReadDotLinesWithGoDecoder(t *gotesting.T) {
 	defer func() { rapidyenc.UseGoDecoder = false }()
 	t.Run("EarlyReturnStopsDecoder", TestReadDotLinesEarlyReturnStopsDecoder)
 	t.Run("BrokenYencIsBadCrc", TestReadDotLinesBrokenYencIsBadCrc)
+}
+
+// readAs reads art as the answer to "ARTICLE <a@b>", an article of size bytes in the NZB.
+func readAs(m yencMode, size int, art string) (int, *segmentChanItem) {
+	cfg.opt.YencCRC, cfg.opt.YencTest, rapidyenc.UseGoDecoder = m.mode != 0, m.mode, m.goDec
+	conn := memConn{bytes.NewReader([]byte(art))}
+	prov := &Provider{Name: "fake", mux: &loggedrwmutex.LoggedSyncRWMutex{Name: "fake"}}
+	item := testItem("<a@b>")
+	item.segment.Bytes = size
+	code, _, _, _ := readDotLines(&ConnItem{c: &ConnPool{provider: prov}, conn: conn, srvtp: textproto.NewConn(conn)}, item, cmdARTICLE)
+	return code, item
+}
+
+// A 220 without an article came back as success with item.size 0: the download
+// routine ended the process. A copy that can't be the article is damaged (99932),
+// in every -yenctest mode and without -crc32.
+func TestReadDotLinesDamagedArticle(t *gotesting.T) {
+	yencModesSetup(t)
+	cfg.opt.CleanHeaders = true
+	for _, c := range []struct {
+		name, art string
+		size      int  // in the NZB
+		crcOnly   bool // found with -crc32 only
+	}{
+		{"nothing", ".\r\n", 0, false},
+		{"only removed headers", "Path: x\r\nDate: y\r\n.\r\n", 0, false},
+		{"only headers", "Message-ID: <a@b>\r\nSubject: x\r\n.\r\n", 0, false},
+		{"empty body", "Message-ID: <a@b>\r\nSubject: x\r\n\r\n.\r\n", 0, false},
+		{"cut off before =ybegin", "Message-ID: <a@b>\r\n\r\nposted with example\r\n.\r\n", 750_000, true},
+		{"another article", "Message-ID: <c@d>\r\n\r\nhello world\r\n.\r\n", 0, false},
+		{"no Message-ID", "Subject: x\r\n\r\nMessage-ID: <a@b>\r\n.\r\n", 0, false},
+	} {
+		for _, m := range yencModes() {
+			want := 99932
+			if c.crcOnly && m.mode == 0 {
+				want = 1
+			}
+			if code, item := readAs(m, c.size, c.art); code != want || (code == 99932) != (item.size == 0) {
+				t.Errorf("mode %s, %s: code=%d size=%d, want code %d", m.name, c.name, code, item.size, want)
+			}
+		}
+	}
+	plain := "message-id:<a@b> \r\n\r\nhello world\r\n.\r\n"
+	for _, m := range yencModes() {
+		if code, item := readAs(m, len(plain), plain); code != 1 || len(item.article) == 0 {
+			t.Errorf("mode %s, short plain text: code=%d, want accepted", m.name, code)
+		}
+	}
+}
+
+// -maxartsize did not stop a line without an end (it was collected whole before
+// the check) nor endless empty lines (they counted as 0 bytes).
+func TestReadDotLinesBoundsMemory(t *gotesting.T) {
+	yencModesSetup(t)
+	cfg.opt.YencCRC, cfg.opt.MaxArtSize = false, 64<<10
+	for name, body := range map[string]string{"endless line": strings.Repeat("a", 1<<20), "empty lines": strings.Repeat("\r\n", 1<<19)} {
+		cli, srv := net.Pipe()
+		sent := make(chan int, 1)
+		go func() {
+			n, _ := srv.Write([]byte("Message-ID: <a@b>\r\n\r\n" + body))
+			srv.Close()
+			sent <- n
+		}()
+		conn := &idleConn{Conn: cli}
+		_, _, _, err := readDotLines(&ConnItem{c: testPool(t, ""), conn: conn, srvtp: textproto.NewConn(conn)}, testItem("<a@b>"), cmdARTICLE)
+		cli.Close()
+		if n := <-sent; err == nil || n > 128<<10 {
+			t.Errorf("%s: %d bytes read, err=%v; want an error soon after 64 KiB", name, n, err)
+		}
+	}
+}
+
+// A provider that keeps sending a little of a reply renewed the idle timeout
+// forever, also after the session had stopped. A reply that ends in time is kept.
+func TestStopEndsTricklingReply(t *gotesting.T) {
+	yencModesSetup(t)
+	cfg.opt.YencCRC = false
+	shortIdle(t, 2*time.Second)
+	for _, endless := range []bool{false, true} {
+		stop := make(chan struct{})
+		c := testPool(t, serveScript(t, func(_ string, w net.Conn) {
+			io.WriteString(w, "220 0 <a@b>\r\nMessage-ID: <a@b>\r\n\r\n")
+			for i := 0; endless || i < 15; i++ { // 1.5 s, the stop comes after 1.2 s
+				time.Sleep(100 * time.Millisecond)
+				if _, err := io.WriteString(w, "a"); err != nil {
+					return
+				}
+			}
+			io.WriteString(w, "\r\n.\r\n")
+		}))
+		c.sessStop = stop
+		ci, err := c.connect()
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, _, _, err := CMD(ci, testItem("<a@b>"), cmdARTICLE)
+			done <- err
+		}()
+		time.Sleep(1200 * time.Millisecond)
+		close(stop)
+		select {
+		case err := <-done:
+			if (err != nil) != endless {
+				t.Errorf("endless=%t: err=%v", endless, err)
+			}
+		case <-time.After(8 * time.Second):
+			t.Fatalf("endless=%t: still reading 8 s after the stop", endless)
+		}
+	}
+}
+
+// yencModesAccept wants art, intact yEnc with text around the block, accepted in every mode.
+func yencModesAccept(t *gotesting.T, name string, art []byte) {
+	t.Helper()
+	for _, m := range yencModes() {
+		if code, err := yencModesRead(m, art); err != nil || code != 1 {
+			t.Errorf("mode %s, %s: code=%d err=%v, want accepted", m.name, name, code, err)
+		}
+	}
+}
+
+// Modes 2 and 3 decoded text outside the yEnc block as data: a false bad article.
+func TestYencModesTextAroundBlock(t *gotesting.T) {
+	yencModesSetup(t)
+	good := yencModesArticle(10_000, false)
+	for _, text := range []string{"posted with example", "ends with ="} {
+		yencModesAccept(t, "text before", bytes.Replace(good, []byte("=ybegin "), []byte(text+"\r\n=ybegin "), 1))
+		yencModesAccept(t, "text after", append(bytes.Clone(good[:len(good)-3]), text+"\r\n.\r\n"...))
+	}
+}
+
+// Mode 4 took a text line before =ybegin that looks like uuencode for the
+// start of the data and skipped the yEnc block: a false bad article.
+func TestYencModesTextLikeUuencode(t *gotesting.T) {
+	yencModesSetup(t)
+	good := yencModesArticle(10_000, false)
+	for _, text := range []string{"M" + strings.Repeat("a", 59), "M" + strings.Repeat("a", 60), "begin 644 something"} {
+		yencModesAccept(t, text, bytes.Replace(good, []byte("=ybegin "), []byte(text+"\r\n=ybegin "), 1))
+	}
 }

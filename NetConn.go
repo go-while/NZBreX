@@ -359,6 +359,7 @@ func readDotLines(connitem *ConnItem, item *segmentChanItem, command string) (co
 	var decoder *yenc.Decoder
 	var parseHeader, ignoreNextContinuedLine, gotYencHeader, gotMultipart, brokenYenc bool // = false, false, false, false
 	var sawYbegin bool                                                                     // a "=ybegin " body line was seen, so the article is yEnc
+	var gotYend bool                                                                       // case 3: the "=yend" line was seen, what follows is no data
 	var notYenc bool                                                                       // no =ybegin: plain text, nothing to check
 	if command == cmdARTICLE || command == cmdHEAD {
 		parseHeader = true
@@ -372,6 +373,7 @@ func readDotLines(connitem *ConnItem, item *segmentChanItem, command string) (co
 	var rydecoder *rapidyenc.Decoder      // pointer to RapidYenc decoder, if enabled in case 4
 	var decodedData []byte
 	var ybuf *[]byte // case 4: the body as received (CRLF lines, dot-stuffed), decoded in one pass at the end
+	var ybegin int   // case 4: where the "=ybegin " line starts in ybuf
 
 	switch cfg.opt.YencTest {
 	case 4:
@@ -458,6 +460,8 @@ func readDotLines(connitem *ConnItem, item *segmentChanItem, command string) (co
 	}()
 	startReadLines := time.Now()
 	i := 0
+	emptyLines := 0
+	msgid := "" // of the article's Message-ID header
 readlines:
 	for {
 		// read 1 line from the textproto.Conn
@@ -472,7 +476,10 @@ readlines:
 		// see every line thats coming in
 		//dlog( "readArticleDotLines: seg.Id='%s' line='%s'", segment.ID, line)
 		rxb += len(line)
-		if IsItemCommand(command) && rxb > cfg.opt.MaxArtSize {
+		if len(line) == 0 {
+			emptyLines++ // rxb doesn't grow, the content does
+		}
+		if IsItemCommand(command) && rxb+2*emptyLines > cfg.opt.MaxArtSize {
 			// max article size reached, stop reading
 			// this is a DoS protection, so we do not read more than maxartsize
 			err = fmt.Errorf("error readDotLines: maxartsize=%d > rxb=%d seg.Id='%s' what='%s'", cfg.opt.MaxArtSize, rxb, item.segment.ID, command)
@@ -508,6 +515,10 @@ readlines:
 			}
 			if isSpacedLine && ignoreNextContinuedLine {
 				continue readlines
+			}
+
+			if len(line) > 11 && strings.EqualFold(line[:11], "Message-ID:") {
+				msgid = strings.TrimSpace(line[11:])
 			}
 
 			if cfg.opt.CleanHeaders && !proxy {
@@ -551,6 +562,9 @@ readlines:
 			if cfg.opt.YencCRC && !brokenYenc && (command == cmdARTICLE || command == cmdBODY) {
 				if !sawYbegin && strings.HasPrefix(line, "=ybegin ") {
 					sawYbegin = true
+					if ybuf != nil {
+						ybegin = len(*ybuf)
+					}
 				}
 				switch cfg.opt.YencTest {
 				case 1:
@@ -560,7 +574,9 @@ readlines:
 					ydec = append(ydec, '\n')
 				case 2:
 					// case 2
-					ydat = append(ydat, &line) // as []*string line per line needs less mem allocs
+					if sawYbegin { // text before the yEnc block is no data
+						ydat = append(ydat, &line) // as []*string line per line needs less mem allocs
+					}
 				case 4:
 					// rapidyenc test 4: the decoder expects the NNTP stream and removes
 					// dot-stuffing itself, so the dot taken off above goes back on (without
@@ -576,8 +592,8 @@ readlines:
 					// to the decoder as we read them from the textproto.Conn
 					switch gotYencHeader {
 					case true:
-						if brokenYenc {
-							// if we got a broken yenc, we do not parse yenc lines anymore
+						if brokenYenc || gotYend {
+							// if we got a broken yenc or its last line, we do not parse yenc lines anymore
 							// but we still read the lines to get the rest of the article
 							// because we cant stop reading lines until we hit the final dot (.)
 							continue readlines
@@ -594,6 +610,7 @@ readlines:
 							continue readlines
 						}
 						// we got the yenc header
+						gotYend = strings.HasPrefix(line, "=yend")
 
 						switch async {
 						case true:
@@ -657,12 +674,38 @@ readlines:
 
 	} // end for readlines
 
+	if command == cmdARTICLE && !proxy {
+		// A copy that can't be the article counts as damaged, so another provider is asked.
+		// The proxy relays what the provider sent.
+		damaged := ""
+		switch {
+		case i <= 1: // i counts the empty line after the headers too
+			damaged = "no body"
+		case msgid != item.segment.ID:
+			// another article, or none at all: it would be cached and posted as this one
+			damaged = fmt.Sprintf("its Message-ID is '%s'", msgid)
+		case cfg.opt.YencCRC && !sawYbegin && rxb < item.segment.Bytes/2:
+			// no CRC to check; plain text of about the size in the NZB is accepted below
+			damaged = fmt.Sprintf("no =ybegin line and only %d of %d bytes", rxb, item.segment.Bytes)
+		}
+		if damaged != "" {
+			if item.mux != nil {
+				item.mux.Lock()
+				item.badcrc++
+				item.mux.Unlock()
+			}
+			dlog(always, "ERROR readDotLines damaged article seg.Id='%s' @ '%s': %s", item.segment.ID, connitem.c.provider.Name, damaged)
+			return 99932, rxb, nil, nil // 99932 is a custom code for bad crc32
+		}
+	}
+
 	finished = true // from here on decodeBodyChan is closed below
 	if ybuf != nil && cfg.opt.YencCRC && !brokenYenc && (command == cmdARTICLE || command == cmdBODY) {
 		// case 4: decode the whole body now
 		*ybuf = append(*ybuf, '.', '\r', '\n')
 		start := time.Now()
-		rydecoder = rapidyenc.AcquireDecoderWithReader(bytes.NewReader(*ybuf))
+		// from =ybegin on: the decoder takes some text lines before it for uuencode
+		rydecoder = rapidyenc.AcquireDecoderWithReader(bytes.NewReader((*ybuf)[ybegin:]))
 		rydecoder.SetSegmentId(&item.segment.ID)
 		defer rapidyenc.ReleaseDecoder(rydecoder)
 		decodedData, err = readAllDecoded(rydecoder, len(*ybuf))

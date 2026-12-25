@@ -10,6 +10,7 @@ package main
  */
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -68,16 +69,42 @@ var (
 // long a big article takes as a whole. A fixed deadline per command (ExtendConn,
 // switched off by UseNoDeadline) would cut off slow but steady transfers.
 // The timeout is 0 (off) during the handshake, which has its own absolute deadline.
+// Once the session has stopped, the read deadline is renewed only once more: a reply in
+// flight can still end, one that trickles in forever no longer holds up the session.
 type idleConn struct {
 	net.Conn
-	idle atomic.Int64 // time.Duration; 0 = off
+	idle atomic.Int64    // time.Duration; 0 = off
+	line int             // bytes read since the last line feed
+	stop <-chan struct{} // the session's stopChan (nil: never stops)
+	last bool            // stop was seen: the read deadline stays as it is
 }
 
+// minMaxLine: the line limit of idleConn is -maxartsize, but not less than this.
+const minMaxLine = 64 << 10
+
+var errReplyLineTooLong = errors.New("reply line too long")
+
 func (c *idleConn) Read(p []byte) (int, error) {
-	if d := time.Duration(c.idle.Load()); d > 0 {
+	if d := time.Duration(c.idle.Load()); d > 0 && !c.last {
+		select {
+		case <-c.stop:
+			c.last = true
+		default:
+		}
 		c.Conn.SetReadDeadline(time.Now().Add(d))
 	}
-	return c.Conn.Read(p)
+	// textproto collects a line without any limit: end one that is longer than an article
+	// may be. The error stays, bufio hands out what came before it as a line.
+	if c.line > max(cfg.opt.MaxArtSize, minMaxLine) {
+		return 0, errReplyLineTooLong
+	}
+	n, err := c.Conn.Read(p)
+	if i := bytes.LastIndexByte(p[:n], '\n'); i >= 0 {
+		c.line = n - i - 1
+	} else {
+		c.line += n
+	}
+	return n, err
 }
 
 func (c *idleConn) Write(p []byte) (int, error) {
@@ -317,7 +344,7 @@ func (c *ConnPool) connect() (connitem *ConnItem, err error) {
 	dlog(cfg.opt.DebugConnPool, "ConPool connect raw conn established '%s' took=(%d ms)", c.provider.Name, time.Since(start).Milliseconds())
 
 	// every read and write gets an idle timeout once the handshake is done
-	conn = &idleConn{Conn: conn}
+	conn = &idleConn{Conn: conn, stop: c.sessStop}
 
 	// bound the greeting and login; cleared again once the conn is handed out
 	conn.SetDeadline(time.Now().Add(connHandshakeTimeout))

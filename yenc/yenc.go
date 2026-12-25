@@ -806,10 +806,8 @@ func (d *Decoder) DecodeYenc() ([]byte, error) {
 		}
 		if strings.HasPrefix(*line, "=yend") {
 			//log.Printf("... parseTrailer")
-			if err := d.ParseTrailerNew(*line); err != nil {
-				return nil, err
-			}
-			continue
+			// text after the yEnc block is no data
+			return decoded, d.ParseTrailerNew(*line)
 		}
 		// Append the current line to the buffer
 		buffer = append(buffer, []byte(*line)...)
