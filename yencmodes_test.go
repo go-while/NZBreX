@@ -149,11 +149,18 @@ func TestYencModesAgree(t *gotesting.T) {
 		}
 		return []byte("Subject: x\r\nMessage-ID: <a@b>\r\n\r\n" + string(body) + ".\r\n")
 	}
+	yend := func(art []byte, trailer string) []byte { // art with another =yend line
+		return fmt.Appendf(bytes.Clone(art[:bytes.Index(art, []byte("=yend "))]), "=yend %s\r\n.\r\n", trailer)
+	}
 	cases := []struct {
 		name string
 		art  []byte
 		bad  bool
-	}{{"intact", good, false}, {"damaged", damaged, true}, {"cut off", cut, true}, {"plain text", plain, false},
+	}{{"intact", good, false},
+		{"no checksum", yend(good, "size=750000 part=2"), false},
+		{"only the file's checksum", yend(good, "size=750000 part=2 crc32=12345678"), false},
+		{"no checksum, wrong size", yend(good, "size=750001 part=2"), true},
+		{"wrong checksum 0", yend(good, "size=750000 part=2 pcrc32=00000000"), true}, {"damaged", damaged, true}, {"cut off", cut, true}, {"plain text", plain, false},
 		{"no =ypart", noYpart, true},
 		{"single part", single("singlepart_test.yenc"), false},
 		{"damaged single part", single("singlepart_test_badcrc.yenc"), true},

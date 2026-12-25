@@ -466,7 +466,7 @@ loopProvider:
 				continue loopProvider
 			}
 			if code != 211 {
-				provider.ConnPool.ParkConn(0, connitem, "proxy")
+				releaseConn(provider, connitem, code)
 				checkedProviderGroups[provider.Group] = code == 411 // no such group
 				response = fmt.Sprintf("%d %s", code, msg)
 				continue loopProvider
@@ -526,7 +526,7 @@ loopProvider:
 				SetArticleNotFoundAtProviderGroup(cacheKey, provider.Group)
 				continue loopProvider
 			default:
-				provider.ConnPool.ParkConn(0, connitem, "proxy")
+				releaseConn(provider, connitem, code)
 				dlog(cfg.opt.Debug, "proxy: %s for provider %s: code=%d msg='%s'", command, provider.Name, code, msg)
 				continue loopProvider
 			}
@@ -538,7 +538,7 @@ loopProvider:
 				provider.ConnPool.CloseConn(connitem, nil)
 				continue loopProvider
 			}
-			provider.ConnPool.ParkConn(0, connitem, "proxy")
+			releaseConn(provider, connitem, code)
 			switch code {
 			case 223:
 				if byNumber {

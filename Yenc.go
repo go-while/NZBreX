@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +24,29 @@ func yencBaseName(file *nzbparser.NzbFile) string {
 		return base
 	}
 	return SHA256str(file.Subject) // no usable name in the subject
+}
+
+// yencNames holds the names of an NZB's files, in lower case: Windows and macOS keep
+// one file for two names that differ only in case.
+type yencNames map[string]bool
+
+// take reports whether name is free, and takes it. Merged files and part files share
+// a folder, so "x.001" and "x" are not free together: "x.001" is also a part of "x".
+func (names yencNames) take(name string) bool {
+	name = strings.ToLower(name)
+	whole := "" // the file that name could be a part of
+	if ext := filepath.Ext(name); len(ext) > 1 && strings.Trim(ext[1:], "0123456789") == "" {
+		whole = strings.TrimSuffix(name, ext)
+	}
+	// "x/" (no file name has a slash): a file named like a part of x is there
+	if names[name] || names[name+"/"] || whole != "" && names[whole] {
+		return false
+	}
+	names[name] = true
+	if whole != "" {
+		names[whole+"/"] = true
+	}
+	return true
 }
 
 func (s *SESSION) YencMerge(result *string) {

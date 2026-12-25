@@ -117,3 +117,25 @@ func TestYencMergeRepeatedPart(t *gotesting.T) {
 		t.Errorf("both articles are written through %q", tmpA)
 	}
 }
+
+func TestYencNames(t *gotesting.T) {
+	for _, c := range []struct {
+		names []string
+		free  bool // the last one
+	}{
+		{[]string{"x.bin", "y.bin"}, true},
+		{[]string{"x.bin", "x.bin"}, false},
+		{[]string{"X.bin", "x.BIN"}, false},
+		{[]string{"x", "x.001"}, false},
+		{[]string{"x.001", "x"}, false},
+		{[]string{"x.001", "x.002", "x.001.par2"}, true}, // a split file
+		{[]string{"x", "x.", "x.a1"}, true},
+	} {
+		names := make(yencNames)
+		for i, name := range c.names {
+			if want := c.free || i < len(c.names)-1; names.take(name) != want {
+				t.Errorf("%v: %q free=%t, want %t", c.names, name, !want, want)
+			}
+		}
+	}
+}

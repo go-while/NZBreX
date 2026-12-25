@@ -380,6 +380,24 @@ func TestUUdecodeDotStuffed(t *testing.T) {
 	}
 }
 
+// A space encodes 0, and spaces at the end of a line get lost: the zeros must not. The
+// data is then longer than the text, more than one read buffer.
+func TestUUdecodeStrippedSpaces(t *testing.T) {
+	for _, want := range [][]byte{
+		make([]byte, 100_000),
+		append(bytes.Repeat([]byte("x"), 45), 'y', 0, 0, 0),
+		append(bytes.Repeat([]byte("x"), 45), 'y', 'z', 0, 0, 0, 0, 0),
+	} {
+		lines := strings.Split(string(UUEncode(want, "file.txt", 0644)), "\r\n")
+		for i := range lines {
+			lines[i] = strings.TrimRight(lines[i], " ")
+		}
+		got, _, err := decodeArticle([]byte(strings.Join(lines, "\r\n") + ".\r\n"))
+		require.NoError(t, err)
+		require.True(t, bytes.Equal(want, got), "got %d bytes, want %d", len(got), len(want))
+	}
+}
+
 // TestUUdecodeMissingBegin tests that decoding a UUencoded message without a "begin" line returns a data corruption error.
 // This simulates a case where the "begin" line is missing, which is required to properly start the UUencoded message.
 // It checks that the decoder correctly identifies this as a data corruption issue.

@@ -116,6 +116,9 @@ func TestDownCheckerAloneStays(t *gotesting.T) {
 	}
 	s.StopRoutines()
 	waitPool.Wait()
+	if !closedWithin(s.segmentChansCheck["p"], 5*time.Second) { // it reads cfg, which later tests change
+		t.Error("the feeder is still running")
+	}
 }
 
 // One "400" to a STAT, after which the server closes the connection, says

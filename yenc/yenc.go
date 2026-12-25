@@ -67,6 +67,8 @@ type Part struct {
 	cols int
 	// crc check for this part
 	Crc32   uint32
+	hasCrc  bool // =yend gives a checksum for this part, 0 included
+	hasYend bool // the =yend line was read
 	crcHash hash.Hash32
 	// the decoded data
 	Body   []byte
@@ -275,7 +277,7 @@ func (p *Part) Validate(segId *string) error {
 		return fmt.Errorf("error in yenc.Part.Validate Number=%d: Body size %d did not match expected size %d bodyLarge=%t bodySmall=%t diff=%d", p.Number, len(p.Body), p.Size, bodyLarge, bodySmall, diff)
 	}
 	// crc check
-	if p.Crc32 > 0 {
+	if p.Crc32 > 0 || p.hasCrc {
 		if p.crcHash == nil {
 			p.crcHash = crc32.NewIEEE()
 			p.crcHash.Write(p.Body)
@@ -290,6 +292,9 @@ func (p *Part) Validate(segId *string) error {
 			log.Printf("OK yenc.part.validate() seg.Id='%s' p.Number=%d", *segId, p.Number)
 		}
 		return nil
+	}
+	if p.hasYend {
+		return nil // the poster gave no checksum: the size, checked above, is all there is
 	}
 	return fmt.Errorf("error in yenc.Part.validate: p.Crc32=0 or crcHash is nil segId='%s' p.Number=%d", *segId, p.Number)
 }
@@ -616,6 +621,7 @@ func parseUint32(s string, base int) (uint32, error) {
 }
 
 func (d *Decoder) ParseTrailerNew(line string) error {
+	d.Part.hasYend = true
 	parts := strings.Split(line, " ")
 	for i := range parts {
 		kv := strings.Split(strings.TrimSpace(parts[i]), "=")
@@ -637,7 +643,7 @@ func (d *Decoder) ParseTrailerNew(line string) error {
 			if err != nil {
 				return fmt.Errorf("error in yenc.ParseTrailer: pcrc32 parse error '%s' err='%v'", kv[1], err)
 			}
-			d.Part.Crc32 = crc
+			d.Part.Crc32, d.Part.hasCrc = crc, true
 		case "crc32":
 			// parse crc32 as uint32 in base 16
 			// this is the full crc32 of the part body
@@ -647,7 +653,7 @@ func (d *Decoder) ParseTrailerNew(line string) error {
 			}
 			d.Fullcrc32 = crc
 			if !d.Multipart { // the only part is the whole file
-				d.Part.Crc32 = crc
+				d.Part.Crc32, d.Part.hasCrc = crc, true
 			}
 		case "part":
 			// parse part number as int
