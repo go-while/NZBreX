@@ -1,7 +1,10 @@
 package main
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log"
 	"net"
@@ -27,7 +30,8 @@ const (
 	webAuthCacheTTL   = 5 * time.Minute // a verified user|password pair skips bcrypt this long
 	webAuthMaxChecks  = 4               // concurrent bcrypt comparisons
 	webRequestHeader  = "X-NZBreX-Request"
-	webMaxUploadBytes = 128 << 20 // one NZB upload, multipart overhead included
+	webLoginCookie    = "nzbrex_login" // set by a successful login, see cookieFor
+	webMaxUploadBytes = 128 << 20      // one NZB upload, multipart overhead included
 )
 
 // Failed logins per client address: after webLoginMaxFails within
@@ -56,6 +60,9 @@ type webAuth struct {
 	cache   map[[32]byte]time.Time // sha256(user, password) → when the check expires
 	checks  chan struct{}
 	fails   map[string]*loginFails // client address → failed logins (under mu)
+
+	cookieKey [32]byte   // random, a new one with each load (under mu)
+	reloadMu  sync.Mutex // one reloadIfChanged at a time: two would import a new user twice
 }
 
 // newWebAuth loads the web passwd file. A file with no usable users is an
@@ -95,11 +102,14 @@ func (a *webAuth) load() error {
 	}
 	a.users = users
 	clear(a.cache) // passwords may have changed
+	rand.Read(a.cookieKey[:])
 	return nil
 }
 
 // reloadIfChanged picks up edits to the file and new .new.* files.
 func (a *webAuth) reloadIfChanged() {
+	a.reloadMu.Lock()
+	defer a.reloadMu.Unlock()
 	mergeNewPasswdFiles(a.file)
 	st, err := os.Stat(a.file)
 	if err != nil {
@@ -119,6 +129,18 @@ func authCacheKey(user, pass string) [32]byte {
 	return sha256.Sum256([]byte(user + "\x00" + pass))
 }
 
+// cookieFor returns the value of the cookie that a successful login with user and
+// password sets. It shows that this login succeeded before, and lets it pass a block.
+// The right password alone must not: a blocked client could test passwords without a limit.
+func (a *webAuth) cookieFor(user, pass string) string {
+	key := authCacheKey(user, pass)
+	a.mu.Lock()
+	mac := hmac.New(sha256.New, a.cookieKey[:])
+	a.mu.Unlock()
+	mac.Write(key[:])
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 // check verifies user and password. Successful checks are cached for
 // webAuthCacheTTL: the pages poll every few seconds, bcrypt costs ~50–100 ms.
 func (a *webAuth) check(user, pass string) bool {
@@ -129,12 +151,10 @@ func (a *webAuth) check(user, pass string) bool {
 	now := time.Now()
 
 	a.reloadIfChanged()
-	a.checks <- struct{}{} // bound the CPU a flood of guesses can take
 	a.mu.Lock()
 	users := a.users // replaced, never changed in place: safe to read unlocked
 	a.mu.Unlock()
 	_, ok := verifyUser(users, user, pass)
-	<-a.checks
 	if !ok {
 		return false
 	}
@@ -156,6 +176,43 @@ func (a *webAuth) cached(user, pass string) bool {
 	defer a.mu.Unlock()
 	exp, ok := a.cache[key]
 	return ok && time.Now().Before(exp)
+}
+
+// login checks one login from ip and counts a failure. wait is how long ip is
+// still blocked; a known login (it sent its cookie) is checked nevertheless. The
+// slot bounds the CPU a flood of guesses can take. The block is looked up again
+// once the slot is free and the failure is counted before the next one gets it:
+// guesses sent at the same moment all pass the first look.
+func (a *webAuth) login(ip, user, pass string, known bool) (ok bool, wait time.Duration) {
+	if known && a.cached(user, pass) {
+		return true, 0
+	}
+	blocked := func() time.Duration {
+		if known {
+			return 0
+		}
+		return a.blockedFor(ip, time.Now())
+	}
+	if wait = blocked(); wait > 0 {
+		return false, wait
+	}
+	a.checks <- struct{}{}
+	defer func() { <-a.checks }()
+	if wait = blocked(); wait > 0 {
+		return false, wait
+	}
+	if a.cached(user, pass) {
+		return true, 0 // not a new login, the count of failures stays
+	}
+	if a.check(user, pass) {
+		a.loginOK(ip)
+		return true, 0
+	}
+	log.Printf("Web: failed login for user %s from %s", logQuote(user), ip)
+	if a.loginFailed(ip, time.Now()) {
+		log.Printf("Web: %s blocked for %v after %d failed logins", ip, webLoginBlock, webLoginMaxFails)
+	}
+	return false, 0
 }
 
 // blockedFor returns how long ip is still blocked after too many failed logins (0: not).
@@ -189,11 +246,14 @@ func (a *webAuth) loginFailed(ip string, now time.Time) bool {
 	return false
 }
 
-// loginOK forgets ip's failed logins.
+// loginOK forgets ip's failed logins. It does not lift a block: a known login
+// that passes one must not give the others behind ip new guesses.
 func (a *webAuth) loginOK(ip string) {
 	a.mu.Lock()
-	delete(a.fails, ip)
-	a.mu.Unlock()
+	defer a.mu.Unlock()
+	if f := a.fails[ip]; f != nil && time.Now().After(f.blockedUntil) {
+		delete(a.fails, ip)
+	}
 }
 
 // pruneFails makes room in the failed-login table. First records that are
@@ -220,33 +280,33 @@ func (a *webAuth) pruneFails(now time.Time) {
 
 // middleware asks for basic auth on every request, and limits failed logins
 // per client address (brute force): blocked addresses get 429 without a
-// bcrypt check. Credentials already verified (cached) still pass, so other
-// users behind the same address, e.g. a reverse proxy, keep working.
+// bcrypt check. Logins that send the cookie of an earlier success still pass, so
+// other users behind the same address, e.g. a reverse proxy, keep working.
 func (a *webAuth) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, pass, ok := r.BasicAuth()
-		if ok && a.cached(user, pass) {
-			next.ServeHTTP(w, r)
-			return
+		ip := peerIP(r)
+		var wait time.Duration
+		if ok {
+			c, err := r.Cookie(webLoginCookie)
+			known := err == nil && hmac.Equal([]byte(c.Value), []byte(a.cookieFor(user, pass)))
+			if ok, wait = a.login(ip, user, pass, known); ok && !known {
+				http.SetCookie(w, &http.Cookie{Name: webLoginCookie, Value: a.cookieFor(user, pass), Path: "/",
+					Secure: r.TLS != nil, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+			}
+		} else {
+			wait = a.blockedFor(ip, time.Now())
 		}
-		ip, now := peerIP(r), time.Now()
-		if wait := a.blockedFor(ip, now); wait > 0 {
+		if wait > 0 {
 			w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))
 			writeJSON(w, http.StatusTooManyRequests, H{"error": "too many failed logins, try again later"})
 			return
 		}
-		if !ok || !a.check(user, pass) {
-			if ok {
-				log.Printf("Web: failed login for user '%s' from %s", user, ip)
-				if a.loginFailed(ip, now) {
-					log.Printf("Web: %s blocked for %v after %d failed logins", ip, webLoginBlock, webLoginMaxFails)
-				}
-			}
+		if !ok {
 			w.Header().Set("WWW-Authenticate", `Basic realm="NZBreX", charset="UTF-8"`)
 			writeJSON(w, http.StatusUnauthorized, H{"error": "login required"})
 			return
 		}
-		a.loginOK(ip)
 		next.ServeHTTP(w, r)
 	})
 }

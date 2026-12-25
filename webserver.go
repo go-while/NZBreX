@@ -47,6 +47,12 @@ var (
 	webUploadSeq     atomic.Uint64
 )
 
+// Time for a whole request to arrive, body included. handleUpload, behind the
+// login, extends it. A variable for the tests.
+var webReadTimeout = 30 * time.Second
+
+const webUploadTimeout = time.Hour
+
 // WebStats holds statistics for the web interface
 type WebStats struct {
 	Uptime        string `json:"uptime"`
@@ -179,8 +185,9 @@ func StartWebServer(addr string, processor *PROCESSOR) error {
 		Handler:           handler,
 		TLSConfig:         tlsConf,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       webReadTimeout, // net/http waits for an announced body even when the request is refused
 		IdleTimeout:       60 * time.Second,
-		// no WriteTimeout/ReadTimeout: slow uploads are fine, their size is capped instead
+		// no WriteTimeout
 	}
 	webSrv = srv
 
@@ -312,6 +319,9 @@ type statusWriter struct {
 
 func (s *statusWriter) WriteHeader(code int) { s.code = code; s.ResponseWriter.WriteHeader(code) }
 
+// Unwrap lets http.ResponseController reach the connection (handleUpload).
+func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
 // accessLog logs every request with -debug. (gin logged them always; the pages
 // poll every few seconds, so that was a line every few seconds per open page.)
 func accessLog(next http.Handler) http.Handler {
@@ -409,6 +419,8 @@ func saveUpload(file *multipart.FileHeader) (string, int64, error) {
 
 // handleUpload processes NZB file uploads and adds them to the job queue
 func handleUpload(w http.ResponseWriter, r *http.Request) {
+	// slow uploads are fine (an error only means w has no connection, in a test)
+	http.NewResponseController(w).SetReadDeadline(time.Now().Add(webUploadTimeout))
 	r.Body = http.MaxBytesReader(w, r.Body, webMaxUploadBytes)
 	var file *multipart.FileHeader
 	err := r.ParseMultipartForm(8 << 20) // bigger uploads spool to a temp file

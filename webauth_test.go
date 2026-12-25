@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -202,8 +204,8 @@ func multipartFile(t *gotesting.T, name, data string) *multipart.FileHeader {
 }
 
 // Brute force: after webLoginMaxFails wrong passwords from one address it
-// gets 429 (no bcrypt) for webLoginBlock. Cached logins and other addresses
-// keep working; a success resets the count.
+// gets 429 (no bcrypt) for webLoginBlock. Other addresses keep working; a
+// success resets the count.
 func TestWebLoginRateLimit(t *gotesting.T) {
 	file := filepath.Join(t.TempDir(), "webpasswd")
 	writeWebUser(t, file, "webadmin0001", "secretpass01", 0)
@@ -246,8 +248,9 @@ func TestWebLoginRateLimit(t *gotesting.T) {
 	if c, ra := login("192.0.2.10", "webadmin0001", "secretpass99"); c != 429 || ra == "" {
 		t.Fatalf("blocked address: %d Retry-After=%q, want 429 with Retry-After", c, ra)
 	}
-	if c, _ := login("192.0.2.10", "webadmin0002", "secretpass02"); c != 200 {
-		t.Errorf("cached login from a blocked address: %d, want 200", c)
+	// 200 here would tell the blocked client that the password is right
+	if c, _ := login("192.0.2.10", "webadmin0002", "secretpass02"); c != 429 {
+		t.Errorf("cached login without its cookie from a blocked address: %d, want 429", c)
 	}
 	if c, _ := login("192.0.2.20", "webadmin0001", "secretpass01"); c != 200 {
 		t.Errorf("another address: %d, want 200", c)
@@ -270,5 +273,138 @@ func TestWebLoginFailTableBounded(t *gotesting.T) {
 	}
 	if n := len(a.fails); n > webLoginTrackMax {
 		t.Fatalf("%d records kept, cap %d", n, webLoginTrackMax)
+	}
+}
+
+// Behind a reverse proxy every client has the same address: wrong logins of one
+// client locked out the others as soon as their cached check expired. The cookie of
+// an earlier login passes the block, the right password alone does not.
+func TestWebLoginBlockSparesKnownLogins(t *gotesting.T) {
+	file := filepath.Join(t.TempDir(), "webpasswd")
+	writeWebUser(t, file, "webadmin0001", "secretpass01", 0)
+	writeWebUser(t, file, "webadmin0002", "secretpass02", 0)
+	a, err := newWebAuth(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := webTestServer(t, a)
+	first := webLoginFrom(h, "192.0.2.10", "webadmin0002", "secretpass02")
+	cookies := first.Result().Cookies()
+	if first.Code != 200 || len(cookies) != 1 {
+		t.Errorf("first login: %d with %d cookies, want 200 with one", first.Code, len(cookies))
+	}
+	login := func(user, pass string) int { return webLoginFrom(h, "192.0.2.10", user, pass, cookies...).Code }
+	for i := 0; i < webLoginMaxFails; i++ {
+		webLoginFrom(h, "192.0.2.10", "webadmin0001", "wrongpass001")
+	}
+	expire := func() {
+		a.mu.Lock()
+		clear(a.cache)
+		a.mu.Unlock()
+	}
+
+	expire()
+	if c := login("webadmin0002", "secretpass02"); c != 200 {
+		t.Errorf("known login from a blocked address: %d, want 200", c)
+	}
+	if c := webLoginFrom(h, "192.0.2.10", "webadmin0002", "secretpass02").Code; c != 429 {
+		t.Errorf("the same login without its cookie: %d, want 429 like a wrong password", c)
+	}
+	// the cookie is for its own login only, and that success did not lift the block
+	if c := login("webadmin0001", "secretpass01"); c != 429 {
+		t.Errorf("another login with the cookie: %d, want 429", c)
+	}
+	// a changed password is checked, not waved through
+	expire()
+	a.mu.Lock()
+	a.users = map[string]*UserData{}
+	a.mu.Unlock()
+	if c := login("webadmin0002", "secretpass02"); c != 401 {
+		t.Errorf("known login that is not valid any more: %d, want 401", c)
+	}
+}
+
+// webLoginFrom sends one request with a login from ip.
+func webLoginFrom(h http.Handler, ip, user, pass string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("GET", "http://127.0.0.1:11911/api/jobs", nil)
+	req.RemoteAddr = ip + ":40000"
+	req.SetBasicAuth(user, pass)
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w
+}
+
+// Guesses sent at the same moment all passed the block check before the first
+// failure was counted, and every one of them was compared. The last one is right,
+// and its login is cached: it must not get past the others.
+func TestWebLoginLimitHoldsForParallelGuesses(t *gotesting.T) {
+	file := filepath.Join(t.TempDir(), "webpasswd")
+	writeWebUser(t, file, "webadmin0001", "secretpass01", 0)
+	a, err := newWebAuth(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldMax := webLoginMaxFails
+	webLoginMaxFails = 2
+	t.Cleanup(func() { webLoginMaxFails = oldMax })
+	h := webTestServer(t, a)
+	if c := webLoginFrom(h, "192.0.2.20", "webadmin0001", "secretpass01").Code; c != 200 {
+		t.Fatalf("good login: %d, want 200", c)
+	}
+
+	const guesses = 20
+	for i := 0; i < webAuthMaxChecks; i++ { // hold all guesses in the line
+		a.checks <- struct{}{}
+	}
+	codes := make(chan int, guesses)
+	for i := 0; i < guesses; i++ {
+		go func() {
+			codes <- webLoginFrom(h, "192.0.2.10", "webadmin0001", fmt.Sprintf("wrongpass%03d", i)).Code
+		}()
+	}
+	time.Sleep(500 * time.Millisecond)
+	last := make(chan int, 1)
+	go func() { last <- webLoginFrom(h, "192.0.2.10", "webadmin0001", "secretpass01").Code }()
+	time.Sleep(100 * time.Millisecond)
+	for i := 0; i < webAuthMaxChecks; i++ {
+		<-a.checks
+	}
+	count := map[int]int{}
+	for i := 0; i < guesses; i++ {
+		count[<-codes]++
+	}
+	// the checks already running when the limit is reached may still finish
+	if max := webLoginMaxFails + webAuthMaxChecks; count[401] > max || count[401]+count[429] != guesses {
+		t.Errorf("%d parallel guesses: %v, want at most %d times 401 and else 429", guesses, count, max)
+	}
+	if c := <-last; c != 429 {
+		t.Errorf("the right password after them: %d, want 429", c)
+	}
+	if c := webLoginFrom(h, "192.0.2.20", "webadmin0001", "secretpass01").Code; c != 200 {
+		t.Errorf("good login from another address after the burst: %d, want 200", c)
+	}
+}
+
+// The user name comes from base64 and may hold any byte but a colon.
+func TestWebFailedLoginLogIsQuoted(t *gotesting.T) {
+	file := filepath.Join(t.TempDir(), "webpasswd")
+	writeWebUser(t, file, "webadmin0001", "secretpass01", 0)
+	a, err := newWebAuth(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := webTestServer(t, a)
+	var out bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&out)
+	t.Cleanup(func() { log.SetOutput(old) })
+	if c := webLoginFrom(h, "192.0.2.10", "nobody0001\nfake line\x1b[2J", "wrongpass001").Code; c != 401 {
+		t.Fatalf("wrong login: %d, want 401", c)
+	}
+	if got := out.String(); !strings.Contains(got, "nobody0001") || strings.Contains(got, "\nfake line") || strings.Contains(got, "\x1b") {
+		t.Errorf("log of the failed login: %q", got)
 	}
 }

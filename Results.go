@@ -13,14 +13,14 @@ func (s *SESSION) Results(preparationStartTime time.Time) (result string, runtim
 	if cfg.opt.CheckFirst {
 		transferTook = time.Since(s.segmentCheckEndTime)
 	}
-	dlSpeed := int(float64(GCounter.GetValue("TOTAL_RXbytes")) / transferTook.Seconds() / 1024)
-	upSpeed := int(float64(GCounter.GetValue("TOTAL_TXbytes")) / transferTook.Seconds() / 1024)
+	dlSpeed := int(float64(s.counter.GetValue("TOTAL_RXbytes")) / transferTook.Seconds() / 1024)
+	upSpeed := int(float64(s.counter.GetValue("TOTAL_TXbytes")) / transferTook.Seconds() / 1024)
 	var transfertook, avgUpDlspeed string
 	totalruntime := fmt.Sprintf(" | QUIT |\n\n> NZB: '%s' (%d segments)\n> Total Runtime: %.0f sec (%v)", s.nzbName, len(s.segmentList), time.Since(preparationStartTime).Seconds(), time.Since(preparationStartTime))
 	segchecktook := fmt.Sprintf("\n> SegCheck: %.0f sec (%v)", s.segmentCheckTook.Seconds(), s.segmentCheckTook)
 	if !cfg.opt.CheckOnly {
 		transfertook = fmt.Sprintf("\n> Transfer: %.0f sec (%v)", transferTook.Seconds(), transferTook)
-		avgUpDlspeed = fmt.Sprintf("\n> DL %d KiB/s  (Total: %.2f MiB)\n> UL %d KiB/s  (Total: %.2f MiB)", dlSpeed, float64(GCounter.GetValue("TOTAL_RXbytes"))/float64(1024)/float64(1024), upSpeed, float64(GCounter.GetValue("TOTAL_TXbytes"))/float64(1024)/float64(1024))
+		avgUpDlspeed = fmt.Sprintf("\n> DL %d KiB/s  (Total: %.2f MiB)\n> UL %d KiB/s  (Total: %.2f MiB)", dlSpeed, float64(s.counter.GetValue("TOTAL_RXbytes"))/float64(1024)/float64(1024), upSpeed, float64(s.counter.GetValue("TOTAL_TXbytes"))/float64(1024)/float64(1024))
 	}
 	runtime_info = totalruntime + segchecktook + transfertook + avgUpDlspeed
 
