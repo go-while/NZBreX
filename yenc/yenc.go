@@ -425,6 +425,9 @@ func (d *Decoder) ReadPartHeader(line string) (err error) {
 	} else {
 		return fmt.Errorf("error in yenc.ReadPartHeader: no input provided")
 	}
+	if s == "" { // d.Dat holds no =ypart line
+		return fmt.Errorf("error in yenc.ReadPartHeader: no =ypart line found")
+	}
 	// split on space for headers
 	parts := strings.Split(s[6:], " ")
 	for i := range parts {

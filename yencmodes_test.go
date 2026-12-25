@@ -140,11 +140,13 @@ func TestYencModesAgree(t *gotesting.T) {
 	cut := bytes.Clone(good)
 	cut = append(cut[:bytes.Index(cut, []byte("=yend "))], ".\r\n"...)
 	plain := []byte("Subject: plain\r\nMessage-ID: <a@b>\r\n\r\nhello world\r\n..a line starting with a dot\r\n.\r\n")
+	noYpart := []byte("Subject: x\r\n\r\n=ybegin part=1 total=2 line=128 size=100 name=x\r\nabc\r\n.\r\n")
 	cases := []struct {
 		name string
 		art  []byte
 		bad  bool
 	}{{"intact", good, false}, {"damaged", damaged, true}, {"cut off", cut, true}, {"plain text", plain, false},
+		{"no =ypart", noYpart, true},
 		{"leading dots", yencModesArticleDots(750_000, false, false), false}}
 	for _, m := range yencModes() {
 		if m.mode == 0 {
