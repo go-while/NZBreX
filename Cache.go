@@ -124,6 +124,12 @@ func (c *Cache) ReadCache(item *segmentChanItem) (n int) {
 	return
 } // end func c.ReadCache
 
+// cachedArticle reports whether the .art file is there and not empty: older versions could leave an empty one.
+func cachedArticle(filename string) bool {
+	info, err := os.Stat(filename)
+	return err == nil && info.Size() > 0
+}
+
 func (c *Cache) GoCacheChecker(cid int) {
 	for {
 		item := <-c.cache_check_chan
@@ -132,7 +138,7 @@ func (c *Cache) GoCacheChecker(cid int) {
 			return
 		}
 		filename := filepath.Join(c.cachedir, *item.nzbhashname, item.hashedId+".art")
-		exists := FileExists(filename)
+		exists := cachedArticle(filename)
 		dlog(c.debug, "GoCacheChecker exists=%t seg.Id='%s' hashedId='%s'", exists, item.segment.ID, item.hashedId)
 		if exists {
 			item.mux.Lock()
@@ -238,7 +244,7 @@ func (c *Cache) CacheWriter(item *segmentChanItem, article []string) (wrote_byte
 	if !DirExists(cachedir) && !Mkdir(cachedir) {
 		dlog(always, "ERROR CacheWriter Mkdir failed dir='%s'", cachedir)
 		return 0
-	} else if info, err := os.Stat(filename); err == nil && info.Size() > 0 { // an empty one is not the article
+	} else if cachedArticle(filename) {
 		item.mux.Lock()
 		item.flagCache = true
 		item.mux.Unlock()

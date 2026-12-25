@@ -134,6 +134,10 @@ func TestCacheWriterAfterUpload(t *gotesting.T) {
 			if !Mkdir(filepath.Dir(art)) || os.WriteFile(art, nil, 0o644) != nil {
 				t.Fatal("cannot write the empty file")
 			}
+			item.checkChan = make(chan bool, 1)
+			if c.CheckCache(item) { // -dlall and -dlmissing would not download it
+				t.Error("the empty file counts as cached")
+			}
 		}
 		c.Add2Cache(item)
 		if !emptyFile {
