@@ -184,7 +184,11 @@ func TestE2EProviderGoesAwayLate(t *gotesting.T) {
 			a, _ := e2eReader(t, "a", files, fakeserver.Faults{}, e2eOnNth("ARTICLE", 1, func(*fakeserver.Conn) { srvB.Close() }))
 			b := e2eProv("b", srvB, true)
 			b.MaxConns, b.MaxConnErrors = 5, 1
-			e2eGaveUp(t, []e2eProvider{a, b}, files, "errors")
+			// "errors", or "providerDown" when b went away before its other conns were up (a slow machine)
+			out := e2eGaveUp(t, []e2eProvider{a, b}, files, "")
+			if !strings.Contains(out, "gave up (errors)") && !strings.Contains(out, "gave up (providerDown): provider group 'b'") {
+				t.Errorf("gave up for another reason:\n%s", e2eTail([]byte(out)))
+			}
 		})
 	}
 }
